@@ -1,7 +1,24 @@
 import os
 import sys
+import types
 
 import pytest
+
+# One fake `hassapi` for every test module (IN-1502), installed before any of them is imported. The modules' own
+# `if "hassapi" not in sys.modules` blocks then do nothing; the harness (tests/harness/fiq_harness.py) relies on this one.
+if "hassapi" not in sys.modules:
+    _hassapi = types.ModuleType("hassapi")
+
+    class _FakeHass:
+        def __init__(self, ad=None, name=None, logger=None, args=None,
+                     config=None, app_config=None, global_vars=None):
+            self.args = args or {}
+
+        def log(self, msg, level="INFO"):
+            pass
+
+    _hassapi.Hass = _FakeHass
+    sys.modules["hassapi"] = _hassapi
 
 # Locate the filament_iq package. The standalone repo keeps source at
 # `apps/filament_iq/`; the home_assistant deployment lives at

@@ -13,17 +13,16 @@ import sys
 import types
 import urllib.error
 import urllib.request
+import zlib
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _APPS = os.path.join(_REPO, "apps")
 if _APPS not in sys.path:
     sys.path.insert(0, _APPS)
 
-# The apps import `hassapi`. Other test modules may already have put a minimal fake in sys.modules; the
-# harness subclasses override every Hass API the apps call (get_state, set_state, listen_state, listen_event,
-# run_in, call_service, log), so whichever fake base class is installed doesn't matter.
-if "hassapi" not in sys.modules:
-    sys.modules["hassapi"] = types.SimpleNamespace(Hass=type("Hass", (), {}))
+# The apps import `hassapi`: tests/conftest.py installs the one fake for every test module (IN-1502). The harness
+# subclasses override every Hass API the apps call (get_state, set_state, listen_state, listen_event, run_in,
+# call_service, log).
 
 from filament_iq import ams_print_usage_sync as _usage_mod  # noqa: E402
 from filament_iq import runout_tracker as _runout_mod  # noqa: E402
@@ -402,7 +401,7 @@ class Harness:
         else:
             remaining = float(s["spoolman_remaining_g"])
             lot_nr = f"{material}|{filament_id}|{color}"
-        filament = {"id": int(s.get("filament_db_id", 1000 + hash((material, color)) % 1000)),
+        filament = {"id": int(s.get("filament_db_id", 1000 + zlib.crc32(f"{material}|{color}".encode()) % 1000)),
                     "name": s.get("name", f"Fake {material} {color}"), "material": material,
                     "color_hex": color, "vendor": {"name": "Fake"}}
         if spool_id not in self.spoolman.spools:
