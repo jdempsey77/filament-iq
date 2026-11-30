@@ -1,0 +1,21 @@
+{
+ "id": "09b_failed_print_gauge_catches_up",
+ "title": "Failed print, RFID delta 0 at its end, gauge catches up before the next print",
+ "notes": "Variant of 09: print 57 failed at 80% (~111.4 g) and the gauge drops 85 -> 74 between the prints, so print 58's own delta (740 -> 410 = 330 g) no longer holds 57's grams; nothing may be taken off it. IN-1493.",
+ "slots": [
+  {"slot": 1, "spool_id": 98, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 85}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "57", "task": "fake_tape_bin_a", "active_slot": 1, "threemf": [{"used_g": 139.25, "used_m": 46.42, "color": "FFFFFF", "material": "PLA", "filament_id": "GFA01"}]},
+  {"t": 1500, "event": "progress", "pct": 40},
+  {"t": 2900, "event": "progress", "pct": 80},
+  {"t": 3000, "event": "end", "status": "failed"},
+  {"t": 3100, "event": "idle"},
+  {"t": 3300, "event": "rfid", "slot": 1, "remain": 74},
+  {"t": 3600, "event": "print_start", "label": "58", "task": "fake_tape_bin_b", "active_slot": 1, "threemf": [{"used_g": 328.6, "used_m": 109.53, "color": "FFFFFF", "material": "PLA", "filament_id": "GFA01"}]},
+  {"t": 6000, "event": "rfid", "slot": 1, "remain": 55},
+  {"t": 8900, "event": "rfid", "slot": 1, "remain": 41},
+  {"t": 9000, "event": "end", "status": "finish"}
+ ],
+ "expect": {"per_print": {"57": {"98": 111.4}, "58": {"98": 330.0}}, "charged": {"98": 441.4}, "remaining_g": {"98": 410.0}, "not_emptied": [98], "alerts": [], "tolerance_g": 3.0}
+}
