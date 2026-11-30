@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **A failed print is charged what it used, and the next print isn't charged it again (IN-1493).** Print 57 failed
+  at 80% with spool 98's gauge unchanged, so it was charged 0 g; the gauge fell during print 58, whose delta then
+  held both prints (440 g against its own 328.6 g).
+  - A failed or cancelled print on an RFID slot whose gauge didn't move is charged its 3MF grams times its last
+    progress (`3MF_PARTIAL_MATCH`). With no progress reading it is charged nothing, as before. Non-RFID slots on a
+    failed print are unchanged.
+  - Grams charged from the slicer while the gauge stood still are kept as owed, with that gauge reading
+    (`gauge_owed.json`). The next print on the spool that starts from the same reading has them taken off its delta
+    once (`RFID_GAUGE_OWED_APPLIED`); if the gauge moved first, they are dropped (`RFID_GAUGE_OWED_DROPPED`).
+  - Harness scenario 09 now passes, and 09b (the gauge catches up between the prints) is new.
+
 - **An RFID spool that runs out is marked Empty again, not read as a spool swap (IN-1496).** After a run-out the AMS
   reports the tray's tray_uuid as all zeros. The usage sync compared that with the start uuid and logged a
   `SPOOL_SWAP_DETECTED` (rfid_delta_swapped), so the spool was charged its grams but never set Empty, its slot wasn't
