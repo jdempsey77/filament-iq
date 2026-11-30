@@ -11,8 +11,9 @@
     progress (`3MF_PARTIAL_MATCH`). With no progress reading it is charged nothing, as before. Non-RFID slots on a
     failed print are unchanged.
   - Grams charged from the slicer while the gauge stood still are kept as owed, with that gauge reading
-    (`gauge_owed.json`). The next print on the spool that starts from the same reading has them taken off its delta
-    once (`RFID_GAUGE_OWED_APPLIED`); if the gauge moved first, they are dropped (`RFID_GAUGE_OWED_DROPPED`).
+    (`gauge_owed.json`). The next print on the spool that starts from the same reading has them taken off its delta,
+    up to the delta (`RFID_GAUGE_OWED_APPLIED`); any rest stays owed from the reading the gauge shows after it. If the
+    gauge moved before that print, they are dropped (`RFID_GAUGE_OWED_DROPPED`).
   - Harness scenario 09 now passes, and 09b (the gauge catches up between the prints) is new.
 
 - **An RFID spool that runs out is marked Empty again, not read as a spool swap (IN-1496).** After a run-out the AMS

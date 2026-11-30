@@ -38,6 +38,25 @@ def test_no_more_than_the_delta_comes_off(tmp_path):
     assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=800.0) == 50.0
 
 
+def test_a_gauge_still_stuck_at_the_next_print_keeps_what_it_owes(tmp_path):
+    # gate on 3488ef29: deleting the record here let the next fallback record only its own grams
+    app = _app(tmp_path)
+    app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
+    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=850.0) == 0.0
+    app._record_gauge_owed(1, 98, gauge_g=850.0, grams=20.0)                    # that print's own fallback
+    assert app._gauge_owed_marks() == {"98": {"gauge_g": 850.0, "g": 131.4}}
+    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=600.0) == 131.4
+
+
+def test_a_partial_take_keeps_the_rest_at_the_new_reading(tmp_path):
+    app = _app(tmp_path)
+    app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
+    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=800.0) == 50.0
+    assert app._gauge_owed_marks() == {"98": {"gauge_g": 800.0, "g": 61.4}}
+    assert app._take_gauge_owed(1, 98, start_g=800.0, end_g=700.0) == 61.4
+    assert app._gauge_owed_marks() == {}
+
+
 def test_charges_at_the_same_reading_add_up(tmp_path):
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=6.0)

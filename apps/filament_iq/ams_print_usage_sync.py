@@ -3723,6 +3723,11 @@ class AmsPrintUsageSync(FilamentIQBase):
             )
             return 0.0
         take = round(min(owed["g"], max(0.0, start_g - end_g)), 2)
+        rest = round(owed["g"] - take, 2)
+        if rest > 0 and end_g > 0:
+            # The gauge hasn't shown all of it yet (or hasn't moved at all): the rest is owed from where it reads now.
+            marks[key] = {"gauge_g": round(float(end_g), 1), "g": rest}
+            self._save_gauge_owed()
         self.log(
             f"RFID_GAUGE_OWED_APPLIED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} taken_g={take:.2f} "
             f"start_g={start_g:.1f} end_g={end_g:.1f} — already charged while the gauge stood still",
