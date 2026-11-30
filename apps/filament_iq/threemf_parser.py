@@ -702,6 +702,11 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
             })
             return matches, []
 
+    # IN-1497: a live tray before one that reads Empty (a run-out), then by slot, in every colour tier. After an
+    # auto-switch both trays hold the same filament; the live one printed the rest, and the runout split charges the
+    # empty one its share. Matched to the empty tray, the whole print landed on a spool that had run out.
+    candidates = sorted(available_slots.items(), key=lambda kv: (bool(kv[1].get("empty")), kv[0]))
+
     for fil in filaments:
         if fil["used_g"] <= 0:
             continue
@@ -712,7 +717,7 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
         best_method = None
         best_distance = 999.0
 
-        for slot, data in available_slots.items():
+        for slot, data in candidates:
             if slot in used_slots:
                 continue
             if _materials_match(data["material"], fil_material) and data["color_hex"] == fil_color:
@@ -722,7 +727,7 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
                 break
 
         if best_slot is None:
-            for slot, data in available_slots.items():
+            for slot, data in candidates:
                 if slot in used_slots:
                     continue
                 if not _materials_match(data["material"], fil_material):
@@ -735,7 +740,7 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
 
         # Tier 2.5: exact lot_nr_color + material match
         if best_slot is None:
-            for slot, data in available_slots.items():
+            for slot, data in candidates:
                 if slot in used_slots:
                     continue
                 lot_color = data.get("lot_nr_color", "")
