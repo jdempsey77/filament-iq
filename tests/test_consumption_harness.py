@@ -39,6 +39,8 @@ def _params():
 
 def test_scenario_files_are_valid():
     assert _SCENARIOS, "no scenario files"
+    # IN-1494: the spec's 13 scenarios (06b and 07b are extra variants) must all be here
+    assert {os.path.basename(p)[:2] for p in _SCENARIOS} >= {f"{i:02d}" for i in range(1, 14)}
     for path in _SCENARIOS:
         sc = _load(path)
         assert sc["id"] == os.path.basename(path)[:-5], path
