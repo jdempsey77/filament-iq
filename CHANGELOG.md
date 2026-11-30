@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- **A black spool that runs out is no longer charged the whole print (IN-1497).** After a run-out the empty tray
+  reports colour `#00000000`, which normalises to black. So a black (or near-black) print's 3MF matched the empty tray
+  instead of the live continuation tray, and charged it 100 g of its 25 g (remaining -75 g). The live spool got 0 g,
+  and "Consumption Not Recorded" fired.
+  - The empty-tray placeholder colour is no longer read as the spool's colour: the bound spool's Spoolman colour
+    stands in.
+  - In every colour tier the matcher now prefers a live tray over one that reads Empty, so the runout split charges
+    each spool its share.
+  - Harness scenario 07b now passes, and 07c (near-black spools, a pure-black 3MF) is new.
+
 - **Multi-plate .gcode.3mf: Tier 1 now uses only the plate being printed (#1273).** The 3MF total used by the
   `3MF_WEIGHT_MISMATCH` check, the per-filament weights and the slot matching used to be the sum of every plate, so
   plate 1 of 3 (105 g printed vs 150.4 g in the file) was discarded and its slots recorded nothing.

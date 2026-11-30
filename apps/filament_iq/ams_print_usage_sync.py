@@ -148,6 +148,7 @@ RECONCILE_MIN_DELTA_G = 5.0 # remain% is integer 0-100; on 1000g spool, resoluti
 FULL_GAUGE_USED_MIN_G = 2.0  # IN-1170 B: a gauge at 100% while Spoolman shows more used than this is stuck
 
 # tag_uid values that indicate non-RFID (no chip or empty)
+EMPTY_TRAY_COLOR = "00000000"   # IN-1497: the colour ha-bambulab reports for a tray with no filament (RGBA, alpha 0)
 _INVALID_TAG_UIDS = frozenset({"", "0000000000000000", "unknown", "unavailable"})
 
 # 3MF methods where finishing_share is authoritative even for RFID slots.
@@ -3173,13 +3174,26 @@ class AmsPrintUsageSync(FilamentIQBase):
             self.log(f"SPOOLMAN_BATCH_FETCH_FAILED: {e}", level="WARNING")
             return {}
 
+    def _tray_reads_empty(self, entity):
+        """True when the tray sensor says the tray holds no filament (state Empty or attribute empty)."""
+        if str(self.get_state(entity) or "").strip().lower() == "empty":
+            return True
+        return self.get_state(entity, attribute="empty") is True
+
     def _build_slot_data(self, spools_cache=None):
         slot_data = {}
         for slot, entity in self._tray_entity_by_slot.items():
             try:
                 spool_id = self._read_spool_id(slot)
 
+                # IN-1497: a tray that reads Empty (a run-out) may report colour #00000000. That is the empty-tray
+                # placeholder, not its spool's colour (it normalises to black), so it is not read as one: the bound
+                # spool's Spoolman colour stands in, and the matcher prefers a live tray. A real colour an empty
+                # tray still reports is kept.
+                empty = self._tray_reads_empty(entity)
                 tray_color = self.get_state(entity, attribute="color") or ""
+                if empty and str(tray_color).strip().lstrip("#") == EMPTY_TRAY_COLOR:
+                    tray_color = ""
                 tray_type = self.get_state(entity, attribute="type") or ""
                 color = normalize_color_hex(tray_color)
                 material = normalize_material(tray_type)
@@ -3225,6 +3239,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                     "material": material,
                     "spool_id": spool_id,
                     "lot_nr_color": lot_nr_color,
+                    "empty": empty,
                 }
             except Exception as e:
                 self.log(
