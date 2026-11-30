@@ -1,0 +1,15 @@
+{
+ "id": "07c_nonrfid_runout_near_black",
+ "title": "Non-RFID near-black spool runs out, the 3MF says pure black",
+ "notes": "As 07b, but both spools are near-black 0A0A0A and the slicer colour is pure black 000000. The ran-out tray's placeholder colour #00000000 would be an EXACT match for the 3MF while the live tray is only close: the placeholder must not count as the spool's colour (IN-1497).",
+ "slots": [
+  {"slot": 3, "spool_id": 20, "rfid": false, "material": "PLA", "color": "0A0A0A", "filament_id": "GFL96", "filament_db_id": 108, "spoolman_remaining_g": 25},
+  {"slot": 4, "spool_id": 21, "rfid": false, "material": "PLA", "color": "0A0A0A", "filament_id": "GFL96", "filament_db_id": 108, "spoolman_remaining_g": 1000}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "task": "fake_nonrfid_runout_near_black", "active_slot": 3, "threemf": [{"used_g": 100.0, "used_m": 33.33, "color": "000000", "material": "PLA", "filament_id": "GFL96"}]},
+  {"t": 900, "event": "runout", "slot": 3, "to": 4},
+  {"t": 3600, "event": "end", "status": "finish"}
+ ],
+ "expect": {"charged": {"20": 25.0, "21": 75.0}, "remaining_g": {"20": 0.0, "21": 925.0}, "emptied": [20], "not_emptied": [21], "alerts": ["spool depleted"], "tolerance_g": 2.0}
+}

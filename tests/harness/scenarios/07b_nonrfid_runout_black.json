@@ -11,6 +11,5 @@
   {"t": 900, "event": "runout", "slot": 3, "to": 4},
   {"t": 3600, "event": "end", "status": "finish"}
  ],
- "expect": {"charged": {"20": 25.0, "21": 75.0}, "remaining_g": {"20": 0.0, "21": 925.0}, "emptied": [20], "not_emptied": [21], "alerts": ["spool depleted"], "tolerance_g": 2.0},
- "xfail": {"reason": "the 3MF matches the EMPTY black tray: it is charged the whole print (-75 g), the live spool 0 g, and 'Consumption Not Recorded' fires", "in": "IN-1497"}
+ "expect": {"charged": {"20": 25.0, "21": 75.0}, "remaining_g": {"20": 0.0, "21": 925.0}, "emptied": [20], "not_emptied": [21], "alerts": ["spool depleted"], "tolerance_g": 2.0}
 }
