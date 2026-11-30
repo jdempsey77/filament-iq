@@ -21,6 +21,5 @@
   {"t": 3590, "event": "rfid", "slot": 3, "remain": 96},
   {"t": 3600, "event": "end", "status": "finish"}
  ],
- "expect": {"charged": {"10": 20.0, "11": 30.0, "12": 40.0}, "remaining_g": {"10": 0.0, "11": 470.0, "12": 960.0}, "emptied": [10], "not_emptied": [11, 12], "alerts": ["spool depleted"], "tolerance_g": 2.0},
- "xfail": {"reason": "an all-zero tray_uuid after the runout reads as a spool swap: spool never set Empty, no depletion alert", "in": "IN-1496"}
+ "expect": {"charged": {"10": 20.0, "11": 30.0, "12": 40.0}, "remaining_g": {"10": 0.0, "11": 470.0, "12": 960.0}, "emptied": [10], "not_emptied": [11, 12], "alerts": ["spool depleted"], "tolerance_g": 2.0}
 }

@@ -151,6 +151,16 @@ FULL_GAUGE_USED_MIN_G = 2.0  # IN-1170 B: a gauge at 100% while Spoolman shows m
 EMPTY_TRAY_COLOR = "00000000"   # IN-1497: the colour ha-bambulab reports for a tray with no filament (RGBA, alpha 0)
 _INVALID_TAG_UIDS = frozenset({"", "0000000000000000", "unknown", "unavailable"})
 
+
+def _tag_uuid(raw) -> str:
+    """A tray's tray_uuid as a spool identity, or "" when the tray has no readable tag (IN-1496). The AMS reports an
+    untagged or run-out tray as all zeros; that is no tag, not a different spool, so it must never compare unequal
+    to the start uuid and read as a swap."""
+    val = str(raw or "").strip()
+    if not val or set(val) == {"0"} or val.lower() in ("unknown", "unavailable", "none"):
+        return ""
+    return val
+
 # 3MF methods where finishing_share is authoritative even for RFID slots.
 # On rehydrated prints the RFID delta is stale (start_g rebuilt from fuel
 # gauge mid-print ≈ end_g), so the runout split result must take precedence.
@@ -1522,9 +1532,9 @@ class AmsPrintUsageSync(FilamentIQBase):
                 self._start_rfid_slots.add(slot)
             entity_id = self._tray_entity_by_slot.get(slot)
             if entity_id:
-                tray_uuid = self.get_state(entity_id, attribute="tray_uuid") or ""
+                tray_uuid = _tag_uuid(self.get_state(entity_id, attribute="tray_uuid"))
                 if tray_uuid:
-                    self._start_tray_uuid[slot] = str(tray_uuid)
+                    self._start_tray_uuid[slot] = tray_uuid
         return snapshot
 
     def _snapshot_to_json_dict(self, snapshot):
@@ -1646,9 +1656,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             self._start_rfid_slots.add(slot)
         entity_id = self._tray_entity_by_slot.get(slot)
         if entity_id:
-            tray_uuid = self.get_state(entity_id, attribute="tray_uuid") or ""
+            tray_uuid = _tag_uuid(self.get_state(entity_id, attribute="tray_uuid"))
             if tray_uuid:
-                self._start_tray_uuid[slot] = str(tray_uuid)
+                self._start_tray_uuid[slot] = tray_uuid
         self._write_start_json_helper()
         self.log(
             f"TRAY_START_SEEDED slot={slot} grams={self._start_snapshot[slot]}",
@@ -1696,8 +1706,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             if grams >= 0:
                 snapshot[slot] = max(0.0, round(grams, 1))
             if entity_id:
-                uuid = self.get_state(entity_id, attribute="tray_uuid") or ""
-                end_tray_uuid[slot] = str(uuid)
+                end_tray_uuid[slot] = _tag_uuid(self.get_state(entity_id, attribute="tray_uuid"))
         return snapshot, end_tray_uuid
 
     def _on_print_finish(self, new_status):

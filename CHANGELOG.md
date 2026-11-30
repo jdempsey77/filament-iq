@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- **An RFID spool that runs out is marked Empty again, not read as a spool swap (IN-1496).** After a run-out the AMS
+  reports the tray's tray_uuid as all zeros. The usage sync compared that with the start uuid and logged a
+  `SPOOL_SWAP_DETECTED` (rfid_delta_swapped), so the spool was charged its grams but never set Empty, its slot wasn't
+  cleared and no "Spool depleted" alert fired. An all-zero, empty or unknown tray_uuid now means "no tag" at both
+  the start and end readings, so a run-out goes through the depletion path. A tag-to-tag change is still a swap.
+  Harness scenarios 06 and 08 now pass.
+
 - **A black spool that runs out is no longer charged the whole print (IN-1497).** After a run-out the empty tray
   reports colour `#00000000`, which normalises to black. So a black (or near-black) print's 3MF matched the empty tray
   instead of the live continuation tray, and charged it 100 g of its 25 g (remaining -75 g). The live spool got 0 g,
