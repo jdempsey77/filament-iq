@@ -245,6 +245,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._active_print_file = pathlib.Path(_data_dir) / "active_print.json"
         self._print_history_dir = pathlib.Path(_data_dir) / "print_history"
         self._gauge_stuck_path = pathlib.Path(_data_dir) / "gauge_stuck.json"   # IN-1170
+        self._gauge_owed_path = pathlib.Path(_data_dir) / "gauge_owed.json"     # IN-1493
         self._seen_job_keys = self._load_seen_job_keys()
         self._ensure_data_dir()
 
@@ -262,6 +263,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._print_status_entity = f"sensor.{prefix}_print_status"
         self._task_name_entity = f"sensor.{prefix}_task_name"
         self._print_weight_entity = f"sensor.{prefix}_print_weight"
+        self._print_progress_entity = f"sensor.{prefix}_print_progress"
         self._trays_used_entity = str(
             self.args.get(
                 "trays_used_entity",
@@ -288,6 +290,8 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._start_snapshot = {}  # {slot_int: grams_float}
         self._start_tray_uuid = {}  # {slot_int: str} tray_uuid at print start
         self._gauge_stuck = None  # IN-1170: {spool_id str: gauge remain% when marked}; loaded on first use
+        # IN-1493: {spool_id str: {"gauge_g": gauge grams when charged, "g": grams charged}}; loaded on first use
+        self._gauge_owed = None
         self._start_rfid_slots = set()  # slots with an RFID tag at print start (IN-1161 swap rule)
         self._fuel_gauge_pattern = str(
             self.args.get(
@@ -691,6 +695,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             # path so threemf_used_g (finishing_share) is used instead of the
             # stale RFID delta from a rehydrated start snapshot.
             effective_rfid = is_rfid and threemf_method not in _RUNOUT_SPLIT_METHODS
+            if effective_rfid and start_g is not None:
+                # IN-1493: grams already charged while the gauge stood at start_g are inside this delta.
+                start_g -= self._take_gauge_owed(slot, spool_id, start_g, 0.0 if tray_empty else end_g)
 
             inputs.append(SlotInput(
                 slot=slot,
@@ -1692,6 +1699,8 @@ class AmsPrintUsageSync(FilamentIQBase):
 
     _SUCCESS_STATES = frozenset({"finish"})
     _FAILED_STATES = frozenset({"failed", "error"})
+    # IN-1493: a print that stopped part way still used filament up to its last progress reading.
+    _PARTIAL_STATES = frozenset({"failed", "error", "cancelled", "canceled"})
     # Terminal states: anything outside this set on running→X is a transient blip
     # and must NOT clear print identity (preserves set-once invariant for job_key).
     _TERMINAL_STATES = TERMINAL_PRINT_STATES
@@ -2118,6 +2127,12 @@ class AmsPrintUsageSync(FilamentIQBase):
                         level="INFO",
                     )
 
+        # IN-1493: a failed or cancelled RFID print whose gauge didn't move is charged its 3MF grams times its last
+        # progress (print 57: 139.25 g at 80%), not 0 g. Added after the runout and swap handling, which stay
+        # success-only.
+        if status in self._PARTIAL_STATES and not threemf_matched_slots:
+            threemf_matched_slots = self._partial_print_matches(spools_cache, status)
+
         slot_inputs = self._collect_print_inputs(
             trays_used=self._trays_used,
             start_snapshot=self._start_snapshot,
@@ -2259,6 +2274,13 @@ class AmsPrintUsageSync(FilamentIQBase):
             all_decisions, self._job_key
         )
         self._report_end_of_print_empties(all_decisions, slot_inputs, status)
+        # IN-1493: a slicer charge the gauge didn't show is owed by the gauge; the next delta from that reading has it.
+        for d in all_decisions:
+            if d.skip_reason == "RFID_DELTA_ZERO_SLICER_FALLBACK" and (
+                d.post_write_remaining is not None or self.dry_run
+            ):
+                _inp = _input_by_slot.get(d.slot)
+                self._record_gauge_owed(d.slot, d.spool_id, _inp.end_g if _inp else None, d.consumption_g)
         self._apply_runout_zero_overrides(all_decisions)
 
         # ── FINALIZE ─────────────────────────────────────────────────────
@@ -3638,6 +3660,113 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._save_gauge_marks()
         self.log(f"RFID_GAUGE_STUCK_CLEARED slot={slot} spool_id={spool_id} remain={remain}", level="INFO")
         return False
+
+    # IN-1493: grams charged from the slicer while a spool's gauge did not move are owed by the gauge. The next
+    # print on that spool that starts from the same reading has them inside its delta, so they come off it once.
+    _OWED_SAME_READING_G = 0.5
+
+    def _gauge_owed_marks(self) -> dict:
+        if getattr(self, "_gauge_owed", None) is None:
+            self._gauge_owed = {}
+            path = getattr(self, "_gauge_owed_path", None)
+            if path is not None:
+                try:
+                    data = json.loads(pathlib.Path(path).read_text())
+                    if isinstance(data, dict):
+                        self._gauge_owed = {
+                            str(k): {"gauge_g": float(v["gauge_g"]), "g": float(v["g"])} for k, v in data.items()
+                        }
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass
+        return self._gauge_owed
+
+    def _save_gauge_owed(self) -> None:
+        path = getattr(self, "_gauge_owed_path", None)
+        if path is None or self.dry_run:      # dry run writes nothing, local state included (IN-1175)
+            return
+        try:
+            tmp = pathlib.Path(str(path) + ".tmp")
+            tmp.write_text(json.dumps(self._gauge_owed_marks(), sort_keys=True))
+            os.replace(tmp, path)
+        except OSError as exc:
+            self.log(f"RFID_GAUGE_OWED_SAVE_FAILED {exc}", level="WARNING")
+
+    def _record_gauge_owed(self, slot, spool_id, gauge_g, grams) -> None:
+        if gauge_g is None or not spool_id or spool_id <= 0 or grams <= 0:
+            return
+        marks = self._gauge_owed_marks()
+        key = str(spool_id)
+        prev = marks.get(key)
+        if prev and abs(prev["gauge_g"] - gauge_g) <= self._OWED_SAME_READING_G:
+            grams += prev["g"]                # still the same reading: the gauge owes both
+        marks[key] = {"gauge_g": round(float(gauge_g), 1), "g": round(float(grams), 2)}
+        self._save_gauge_owed()
+        self.log(
+            f"RFID_GAUGE_OWED_RECORDED slot={slot} spool_id={spool_id} gauge_g={gauge_g:.1f} owed_g={grams:.2f}",
+            level="INFO",
+        )
+
+    def _take_gauge_owed(self, slot, spool_id, start_g, end_g) -> float:
+        """Grams to take off this print's RFID delta (0 when none are owed, or the gauge caught up before it)."""
+        marks = self._gauge_owed_marks()
+        key = str(spool_id)
+        owed = marks.get(key)
+        if owed is None or start_g is None or end_g is None:
+            return 0.0
+        del marks[key]
+        self._save_gauge_owed()
+        if abs(start_g - owed["gauge_g"]) > self._OWED_SAME_READING_G:
+            self.log(
+                f"RFID_GAUGE_OWED_DROPPED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} "
+                f"charged_at_g={owed['gauge_g']:.1f} start_g={start_g:.1f} — the gauge moved before this print",
+                level="INFO",
+            )
+            return 0.0
+        take = round(min(owed["g"], max(0.0, start_g - end_g)), 2)
+        rest = round(owed["g"] - take, 2)
+        if rest > 0 and end_g > 0:
+            # The gauge hasn't shown all of it yet (or hasn't moved at all): the rest is owed from where it reads now.
+            marks[key] = {"gauge_g": round(float(end_g), 1), "g": rest}
+            self._save_gauge_owed()
+        self.log(
+            f"RFID_GAUGE_OWED_APPLIED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} taken_g={take:.2f} "
+            f"start_g={start_g:.1f} end_g={end_g:.1f} — already charged while the gauge stood still",
+            level="INFO",
+        )
+        return take
+
+    def _partial_print_matches(self, spools_cache, status) -> dict:
+        """IN-1493: {slot: (grams, method)} for the RFID slots of a print that stopped part way: its 3MF grams times
+        its last progress. Only used where the gauge did not move (the engine's RFID delta still wins otherwise)."""
+        if not (self._threemf_data and self.threemf_enabled):
+            return {}
+        entity = getattr(self, "_print_progress_entity", None)
+        try:
+            pct = float(self.get_state(entity) or 0) if entity else 0.0
+        except (TypeError, ValueError):
+            pct = 0.0
+        if not 0.0 < pct < 100.0:
+            self.log(f"3MF_PARTIAL_SKIP status={status} progress={pct:g} — no usable progress", level="INFO")
+            return {}
+        slot_data = self._build_slot_data(spools_cache=spools_cache)
+        matches, _ = match_filaments_to_slots(
+            self._threemf_data, slot_data, trays_used=None if self._rehydrated else (self._trays_used or None),
+        )
+        found = {m["slot"]: (m["used_g"], m["method"]) for m in matches if m["slot"] in self._trays_used}
+        for slot in stale_elimination_slots(found, self._threemf_source_mtime, self._print_start_time):
+            del found[slot]
+        partial = {}
+        for slot, (used_g, method) in sorted(found.items()):
+            if not self._is_rfid_slot(slot):
+                continue                     # non-RFID failed prints keep today's path (no estimate)
+            grams = round(used_g * pct / 100.0, 2)
+            partial[slot] = (grams, method)
+            self.log(
+                f"3MF_PARTIAL_MATCH slot={slot} status={status} progress={pct:g} used_g={used_g:.2f} "
+                f"partial_g={grams:.2f} method={method}",
+                level="INFO",
+            )
+        return partial
 
     @staticmethod
     def _spoolman_used_g(spool_data):

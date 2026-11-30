@@ -17,6 +17,5 @@
   {"t": 8900, "event": "rfid", "slot": 1, "remain": 41},
   {"t": 9000, "event": "end", "status": "finish"}
  ],
- "expect": {"per_print": {"57": {"98": 111.4}, "58": {"98": 328.6}}, "charged": {"98": 440.0}, "remaining_g": {"98": 410.0}, "not_emptied": [98], "alerts": [], "tolerance_g": 3.0},
- "xfail": {"reason": "failed print with a zero RFID delta is charged 0 g; the next print's delta takes both", "in": "IN-1493"}
+ "expect": {"per_print": {"57": {"98": 111.4}, "58": {"98": 328.6}}, "charged": {"98": 440.0}, "remaining_g": {"98": 410.0}, "not_emptied": [98], "alerts": [], "tolerance_g": 3.0}
 }
