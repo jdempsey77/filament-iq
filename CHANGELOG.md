@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- **An RFID spool that runs out is marked Empty again, not read as a spool swap (IN-1496).** After a run-out the AMS
+  reports the tray's tray_uuid as all zeros. The usage sync compared that with the start uuid and logged a
+  `SPOOL_SWAP_DETECTED` (rfid_delta_swapped), so the spool was charged its grams but never set Empty, its slot wasn't
+  cleared and no "Spool depleted" alert fired. An all-zero, empty or unknown tray_uuid now means "no tag" at both
+  the start and end readings, so a run-out goes through the depletion path. A tag-to-tag change is still a swap.
+  Harness scenarios 06 and 08 now pass.
+
 - **Multi-plate .gcode.3mf: Tier 1 now uses only the plate being printed (#1273).** The 3MF total used by the
   `3MF_WEIGHT_MISMATCH` check, the per-filament weights and the slot matching used to be the sum of every plate, so
   plate 1 of 3 (105 g printed vs 150.4 g in the file) was discarded and its slots recorded nothing.
