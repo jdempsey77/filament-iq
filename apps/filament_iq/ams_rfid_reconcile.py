@@ -2686,7 +2686,8 @@ class AmsRfidReconcile(FilamentIQBase):
                             if not status_only:
                                 self._set_helper(f"input_text.ams_slot_{slot}_spool_id", "0")
                                 self._set_helper(f"input_text.ams_slot_{slot}_expected_spool_id", "0")
-                            self._set_helper(f"input_text.ams_slot_{slot}_unbound_reason", AMBIGUOUS_SIG_RFID)
+                            # IN-1541: no AMBIGUOUS_SIG_RFID write here; _apply_unbound_reason below writes the classified reason, so an
+                            # unchanged slot writes nothing (the transient flip re-fired HA's bind reminder every poll).
                             self._set_helper(f"input_text.ams_slot_{slot}_status", status)
                             self._log_slot_status_change(slot, status, tag_uid, 0, tray_meta)
                             self._apply_unbound_reason(slot, t, tray_meta, tag_uid, tray_empty, tray_state_str, tray_uuid=tray_uuid)
@@ -2704,7 +2705,8 @@ class AmsRfidReconcile(FilamentIQBase):
                         if not status_only:
                             self._set_helper(f"input_text.ams_slot_{slot}_spool_id", "0")
                             self._set_helper(f"input_text.ams_slot_{slot}_expected_spool_id", "0")
-                        self._set_helper(f"input_text.ams_slot_{slot}_unbound_reason", NO_CANDIDATE)
+                        # IN-1541: no NO_CANDIDATE write here; _apply_unbound_reason below writes the classified reason, so an
+                        # unchanged slot writes nothing (the transient flip re-fired HA's bind reminder every poll).
                         self._set_helper(f"input_text.ams_slot_{slot}_status", status)
                         self._log_slot_status_change(slot, status, tag_uid, 0, tray_meta)
                         self._apply_unbound_reason(slot, t, tray_meta, tag_uid, tray_empty, tray_state_str, tray_uuid=tray_uuid)
