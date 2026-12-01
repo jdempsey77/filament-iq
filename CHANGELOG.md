@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **An unbound RFID slot's reason no longer flips on every safety poll (IN-1541).** For a tag with no matching spool
+  (or a signature matching several), each 10-minute poll wrote the internal `NO_CANDIDATE` (or `AMBIGUOUS_SIG_RFID`)
+  to `input_text.ams_slot_N_unbound_reason`, then the classified reason (e.g. `UNBOUND_TAG_UID_NO_MATCH`) about 90 ms
+  later. Each flip re-fired HA's bind reminder, which pushed "AMS slot 3 unbound" every 10 minutes overnight on
+  2026-12-01. The classified reason is now the only write, so an unchanged slot writes nothing.
+
 - **A failed print is charged what it used, and the next print isn't charged it again (IN-1493).** Print 57 failed
   at 80% with spool 98's gauge unchanged, so it was charged 0 g; the gauge fell during print 58, whose delta then
   held both prints (440 g against its own 328.6 g).
