@@ -914,6 +914,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                     f"spool_id={decision.spool_id}",
                     level="ERROR",
                 )
+                decision.write_failed = True
                 failed += 1
 
         return decisions, patched, failed
@@ -3741,13 +3742,16 @@ class AmsPrintUsageSync(FilamentIQBase):
         self.log(line, level="INFO")
 
     def _commit_gauge_owed_writes(self, decisions) -> None:
-        """IN-1539: apply a slot's owed plan only when its Spoolman write succeeded (or dry run). After a failed
-        write the mark stays as it was, so the retry of the finish takes the owed grams off once, not twice."""
+        """IN-1539: apply each slot's owed plan once its finish is settled: written, dry run, or nothing to write.
+        Only a write that was tried and failed keeps the mark as it was, so the retry of the finish takes the
+        owed grams off once, not twice."""
         pending = getattr(self, "_gauge_owed_pending", None) or {}
         for d in decisions:
             plan = pending.pop(d.slot, None)
-            if plan is not None and (d.post_write_remaining is not None or self.dry_run):
+            if plan is not None and not d.write_failed:
                 self._commit_gauge_owed(plan)
+            elif plan is not None:
+                pending[d.slot] = plan
         for slot, (spool_id, take, _, _) in pending.items():
             self.log(
                 f"RFID_GAUGE_OWED_KEPT slot={slot} spool_id={spool_id} taken_g={take:.2f} "
@@ -3755,15 +3759,6 @@ class AmsPrintUsageSync(FilamentIQBase):
                 level="INFO",
             )
         self._gauge_owed_pending = {}
-
-    def _take_gauge_owed(self, slot, spool_id, start_g, end_g) -> float:
-        """Plan and commit at once: grams to take off this print's RFID delta (0 when none are owed, or the gauge
-        caught up before it)."""
-        plan = self._plan_gauge_owed(slot, spool_id, start_g, end_g)
-        if plan is None:
-            return 0.0
-        self._commit_gauge_owed(plan)
-        return plan[1]
 
     def _partial_print_matches(self, spools_cache, status) -> dict:
         """IN-1493: {slot: (grams, method)} for the RFID slots of a print that stopped part way: its 3MF grams times

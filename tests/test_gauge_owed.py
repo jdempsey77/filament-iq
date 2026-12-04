@@ -16,18 +16,27 @@ def _app(tmp_path, dry_run=False):
     return app
 
 
+def _take(app, slot, spool_id, start_g, end_g):
+    """Plan the owed take and commit it at once, as a finish does when its write lands: grams taken off."""
+    plan = app._plan_gauge_owed(slot, spool_id, start_g, end_g)
+    if plan is None:
+        return 0.0
+    app._commit_gauge_owed(plan)
+    return plan[1]
+
+
 def test_owed_grams_come_off_a_delta_that_started_at_the_same_reading(tmp_path):
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=410.0) == 111.4
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=410.0) == 0.0      # taken once
+    assert _take(app, 1, 98, start_g=850.0, end_g=410.0) == 111.4
+    assert _take(app, 1, 98, start_g=850.0, end_g=410.0) == 0.0      # taken once
     assert _has_log(app, "RFID_GAUGE_OWED_APPLIED slot=1 spool_id=98")
 
 
 def test_nothing_comes_off_when_the_gauge_moved_before_the_print(tmp_path):
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
-    assert app._take_gauge_owed(1, 98, start_g=740.0, end_g=410.0) == 0.0
+    assert _take(app, 1, 98, start_g=740.0, end_g=410.0) == 0.0
     assert app._gauge_owed_marks() == {}
     assert _has_log(app, "RFID_GAUGE_OWED_DROPPED slot=1 spool_id=98")
 
@@ -35,25 +44,25 @@ def test_nothing_comes_off_when_the_gauge_moved_before_the_print(tmp_path):
 def test_no_more_than_the_delta_comes_off(tmp_path):
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=800.0) == 50.0
+    assert _take(app, 1, 98, start_g=850.0, end_g=800.0) == 50.0
 
 
 def test_a_gauge_still_stuck_at_the_next_print_keeps_what_it_owes(tmp_path):
     # gate on 3488ef29: deleting the record here let the next fallback record only its own grams
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=850.0) == 0.0
+    assert _take(app, 1, 98, start_g=850.0, end_g=850.0) == 0.0
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=20.0)                    # that print's own fallback
     assert app._gauge_owed_marks() == {"98": {"gauge_g": 850.0, "g": 131.4}}
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=600.0) == 131.4
+    assert _take(app, 1, 98, start_g=850.0, end_g=600.0) == 131.4
 
 
 def test_a_partial_take_keeps_the_rest_at_the_new_reading(tmp_path):
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=800.0) == 50.0
+    assert _take(app, 1, 98, start_g=850.0, end_g=800.0) == 50.0
     assert app._gauge_owed_marks() == {"98": {"gauge_g": 800.0, "g": 61.4}}
-    assert app._take_gauge_owed(1, 98, start_g=800.0, end_g=700.0) == 61.4
+    assert _take(app, 1, 98, start_g=800.0, end_g=700.0) == 61.4
     assert app._gauge_owed_marks() == {}
 
 
@@ -69,7 +78,7 @@ def test_charges_at_the_same_reading_add_up(tmp_path):
 def test_other_spools_owe_nothing(tmp_path):
     app = _app(tmp_path)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
-    assert app._take_gauge_owed(1, 10, start_g=850.0, end_g=410.0) == 0.0
+    assert _take(app, 1, 10, start_g=850.0, end_g=410.0) == 0.0
     assert "98" in app._gauge_owed_marks()
 
 
@@ -78,7 +87,7 @@ def test_owed_grams_survive_a_restart(tmp_path):
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
     assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {"98": {"gauge_g": 850.0, "g": 111.4}}
     fresh = _app(tmp_path)
-    assert fresh._take_gauge_owed(1, 98, start_g=850.0, end_g=410.0) == 111.4
+    assert _take(fresh, 1, 98, start_g=850.0, end_g=410.0) == 111.4
     assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {}
 
 
@@ -130,4 +139,4 @@ def test_dry_run_keeps_owed_grams_in_memory_only(tmp_path):
     app = _app(tmp_path, dry_run=True)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
     assert not (tmp_path / "gauge_owed.json").exists()
-    assert app._take_gauge_owed(1, 98, start_g=850.0, end_g=410.0) == 111.4
+    assert _take(app, 1, 98, start_g=850.0, end_g=410.0) == 111.4
