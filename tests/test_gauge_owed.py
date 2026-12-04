@@ -82,6 +82,37 @@ def test_owed_grams_survive_a_restart(tmp_path):
     assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {}
 
 
+def _finish(app, start_g=420.0, end_g=370.0):
+    """One finish on RFID slot 4 / spool 10: the gauge read start_g at start and end_g now."""
+    app._job_key = "owed_retry_001"
+    app._start_snapshot = {4: start_g}
+    app._spool_id_snapshot = {4: 10}
+    app._trays_used = {4}
+    app._print_active = True
+    app.threemf_enabled = False
+    app._state_map[app._fuel_gauge_pattern.format(slot=4)] = str(end_g)
+    app._do_finish("finish")
+
+
+def test_a_failed_spoolman_write_keeps_the_owed_mark_for_the_retry(tmp_path):
+    # IN-1539 (gate follow-up on filament-iq#153): the mark was removed and saved before the write. A failed write
+    # lost it, and the retry of the same finish charged the owed grams a second time.
+    app = _reconcile_app(slot=4, spool_id=10, remain=37, tray_weight=1000, spoolman_remaining=420.0)
+    app._gauge_owed_path = tmp_path / "gauge_owed.json"
+    app._gauge_owed = None
+    app._record_gauge_owed(4, 10, gauge_g=420.0, grams=30.0)
+
+    app._use_fail_spool_ids = {10}
+    _finish(app)
+    assert app._use_calls == []
+    assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {"10": {"gauge_g": 420.0, "g": 30.0}}
+
+    app._use_fail_spool_ids = set()
+    _finish(app)
+    assert [round(c["use_weight"], 1) for c in app._use_calls] == [20.0]      # 50 g delta less the 30 g owed, once
+    assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {}
+
+
 def test_dry_run_keeps_owed_grams_in_memory_only(tmp_path):
     app = _app(tmp_path, dry_run=True)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
