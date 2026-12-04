@@ -619,6 +619,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         """
         from .consumption_engine import SlotInput
         inputs = []
+        self._gauge_owed_pending = {}      # IN-1539: {slot: owed plan}, committed only after that slot's write
 
         for slot in sorted(trays_used):
             spool_id = self._read_spool_id(slot)
@@ -697,7 +698,11 @@ class AmsPrintUsageSync(FilamentIQBase):
             effective_rfid = is_rfid and threemf_method not in _RUNOUT_SPLIT_METHODS
             if effective_rfid and start_g is not None:
                 # IN-1493: grams already charged while the gauge stood at start_g are inside this delta.
-                start_g -= self._take_gauge_owed(slot, spool_id, start_g, 0.0 if tray_empty else end_g)
+                # IN-1539: the mark changes only once this slot's Spoolman write succeeds (_commit_gauge_owed_writes).
+                plan = self._plan_gauge_owed(slot, spool_id, start_g, 0.0 if tray_empty else end_g)
+                if plan is not None:
+                    self._gauge_owed_pending[slot] = plan
+                    start_g -= plan[1]
 
             inputs.append(SlotInput(
                 slot=slot,
@@ -2274,6 +2279,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             all_decisions, self._job_key
         )
         self._report_end_of_print_empties(all_decisions, slot_inputs, status)
+        self._commit_gauge_owed_writes(all_decisions)
         # IN-1493: a slicer charge the gauge didn't show is owed by the gauge; the next delta from that reading has it.
         for d in all_decisions:
             if d.skip_reason == "RFID_DELTA_ZERO_SLICER_FALLBACK" and (
@@ -3706,34 +3712,58 @@ class AmsPrintUsageSync(FilamentIQBase):
             level="INFO",
         )
 
-    def _take_gauge_owed(self, slot, spool_id, start_g, end_g) -> float:
-        """Grams to take off this print's RFID delta (0 when none are owed, or the gauge caught up before it)."""
-        marks = self._gauge_owed_marks()
-        key = str(spool_id)
-        owed = marks.get(key)
+    def _plan_gauge_owed(self, slot, spool_id, start_g, end_g):
+        """(spool_id, grams to take off this print's RFID delta, mark to leave or None, log line), or None when
+        nothing is owed. Changes nothing: _commit_gauge_owed applies it (IN-1539)."""
+        owed = self._gauge_owed_marks().get(str(spool_id))
         if owed is None or start_g is None or end_g is None:
-            return 0.0
-        del marks[key]
-        self._save_gauge_owed()
+            return None
         if abs(start_g - owed["gauge_g"]) > self._OWED_SAME_READING_G:
-            self.log(
-                f"RFID_GAUGE_OWED_DROPPED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} "
-                f"charged_at_g={owed['gauge_g']:.1f} start_g={start_g:.1f} — the gauge moved before this print",
-                level="INFO",
-            )
-            return 0.0
+            return (spool_id, 0.0, None,
+                    f"RFID_GAUGE_OWED_DROPPED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} "
+                    f"charged_at_g={owed['gauge_g']:.1f} start_g={start_g:.1f} — the gauge moved before this print")
         take = round(min(owed["g"], max(0.0, start_g - end_g)), 2)
         rest = round(owed["g"] - take, 2)
-        if rest > 0 and end_g > 0:
-            # The gauge hasn't shown all of it yet (or hasn't moved at all): the rest is owed from where it reads now.
-            marks[key] = {"gauge_g": round(float(end_g), 1), "g": rest}
-            self._save_gauge_owed()
-        self.log(
-            f"RFID_GAUGE_OWED_APPLIED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} taken_g={take:.2f} "
-            f"start_g={start_g:.1f} end_g={end_g:.1f} — already charged while the gauge stood still",
-            level="INFO",
-        )
-        return take
+        # The gauge hasn't shown all of it yet (or hasn't moved at all): the rest is owed from where it reads now.
+        after = {"gauge_g": round(float(end_g), 1), "g": rest} if rest > 0 and end_g > 0 else None
+        return (spool_id, take, after,
+                f"RFID_GAUGE_OWED_APPLIED slot={slot} spool_id={spool_id} owed_g={owed['g']:.2f} taken_g={take:.2f} "
+                f"start_g={start_g:.1f} end_g={end_g:.1f} — already charged while the gauge stood still")
+
+    def _commit_gauge_owed(self, plan) -> None:
+        spool_id, _, after, line = plan
+        marks = self._gauge_owed_marks()
+        if after is None:
+            marks.pop(str(spool_id), None)
+        else:
+            marks[str(spool_id)] = after
+        self._save_gauge_owed()
+        self.log(line, level="INFO")
+
+    def _commit_gauge_owed_writes(self, decisions) -> None:
+        """IN-1539: apply a slot's owed plan only when its Spoolman write succeeded (or dry run). After a failed
+        write the mark stays as it was, so the retry of the finish takes the owed grams off once, not twice."""
+        pending = getattr(self, "_gauge_owed_pending", None) or {}
+        for d in decisions:
+            plan = pending.pop(d.slot, None)
+            if plan is not None and (d.post_write_remaining is not None or self.dry_run):
+                self._commit_gauge_owed(plan)
+        for slot, (spool_id, take, _, _) in pending.items():
+            self.log(
+                f"RFID_GAUGE_OWED_KEPT slot={slot} spool_id={spool_id} taken_g={take:.2f} "
+                "— the Spoolman write did not land, so the mark stays for the retry",
+                level="INFO",
+            )
+        self._gauge_owed_pending = {}
+
+    def _take_gauge_owed(self, slot, spool_id, start_g, end_g) -> float:
+        """Plan and commit at once: grams to take off this print's RFID delta (0 when none are owed, or the gauge
+        caught up before it)."""
+        plan = self._plan_gauge_owed(slot, spool_id, start_g, end_g)
+        if plan is None:
+            return 0.0
+        self._commit_gauge_owed(plan)
+        return plan[1]
 
     def _partial_print_matches(self, spools_cache, status) -> dict:
         """IN-1493: {slot: (grams, method)} for the RFID slots of a print that stopped part way: its 3MF grams times
