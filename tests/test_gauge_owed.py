@@ -113,6 +113,19 @@ def test_a_failed_spoolman_write_keeps_the_owed_mark_for_the_retry(tmp_path):
     assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {}
 
 
+def test_a_finish_with_nothing_to_write_still_shrinks_the_owed_mark(tmp_path):
+    # Gate follow-up on #155: the whole 25 g delta was owed, so no write is made. The mark must still move to the
+    # new reading with the 5 g left; keeping the old one let the next print drop it and charge those 5 g again.
+    app = _reconcile_app(slot=4, spool_id=10, remain=40, tray_weight=1000, spoolman_remaining=420.0)
+    app._gauge_owed_path = tmp_path / "gauge_owed.json"
+    app._gauge_owed = None
+    app._record_gauge_owed(4, 10, gauge_g=420.0, grams=30.0)
+
+    _finish(app, start_g=420.0, end_g=395.0)
+    assert app._use_calls == []
+    assert json.loads((tmp_path / "gauge_owed.json").read_text()) == {"10": {"gauge_g": 395.0, "g": 5.0}}
+
+
 def test_dry_run_keeps_owed_grams_in_memory_only(tmp_path):
     app = _app(tmp_path, dry_run=True)
     app._record_gauge_owed(1, 98, gauge_g=850.0, grams=111.4)
