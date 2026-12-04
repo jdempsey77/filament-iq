@@ -85,6 +85,7 @@ class SlotDecision:
     confidence: str
     post_write_remaining: float | None = field(default=None)
     depleted: bool = field(default=False)
+    write_failed: bool = field(default=False)     # IN-1539: the Spoolman /use write was tried and did not land
 
 
 def decide_consumption(
