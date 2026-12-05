@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **A failed Spoolman write no longer loses a spool's owed grams (IN-1539).** The owed mark (IN-1493) was removed
+  and saved while the finish collected its inputs, before the Spoolman write. If the write failed, the mark was
+  gone, and the retry of the same finish charged the owed grams a second time. The finish now plans the take up
+  front and changes the mark once the slot is settled: written, dry run, or nothing to write. Only after a write
+  that was tried and failed does the mark stay as it was (`RFID_GAUGE_OWED_KEPT`).
+
 - **An unbound RFID slot's reason no longer flips on every safety poll (IN-1541).** For a tag with no matching spool
   (or a signature matching several), each 10-minute poll wrote the internal `NO_CANDIDATE` (or `AMBIGUOUS_SIG_RFID`)
   to `input_text.ams_slot_N_unbound_reason`, then the classified reason (e.g. `UNBOUND_TAG_UID_NO_MATCH`) about 90 ms
