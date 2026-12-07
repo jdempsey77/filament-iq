@@ -1,0 +1,15 @@
+{
+ "id": "07d_runout_empty_tray_nearer_colour",
+ "title": "Near-black spool runs out; its Spoolman colour is nearer the 3MF than the live tray's",
+ "notes": "As 07c, but the ran-out spool (slot 3) is 050505, nearer the 3MF 000000 than the live spool (slot 4, 0A0A0A). Both are only close-colour matches; the live tray must still win, not the nearest (IN-1535).",
+ "slots": [
+  {"slot": 3, "spool_id": 20, "rfid": false, "material": "PLA", "color": "050505", "filament_id": "GFL96", "filament_db_id": 108, "spoolman_remaining_g": 25},
+  {"slot": 4, "spool_id": 21, "rfid": false, "material": "PLA", "color": "0A0A0A", "filament_id": "GFL96", "filament_db_id": 108, "spoolman_remaining_g": 1000}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "task": "fake_runout_empty_nearer", "active_slot": 3, "threemf": [{"used_g": 100.0, "used_m": 33.33, "color": "000000", "material": "PLA", "filament_id": "GFL96"}]},
+  {"t": 900, "event": "runout", "slot": 3, "to": 4},
+  {"t": 3600, "event": "end", "status": "finish"}
+ ],
+ "expect": {"charged": {"20": 25.0, "21": 75.0}, "remaining_g": {"20": 0.0, "21": 925.0}, "emptied": [20], "not_emptied": [21], "alerts": ["spool depleted"], "tolerance_g": 2.0}
+}

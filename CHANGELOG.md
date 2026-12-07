@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **The close-colour tier now prefers a live tray over an Empty one (IN-1535).** Live-over-Empty was only a tie-break
+  there, so an Empty (run-out) tray whose Spoolman colour was nearer the 3MF colour still won, and was charged the
+  print. The tier now picks the nearest live tray, and falls back to an Empty tray only when no live tray is within
+  the close tier. Exact-colour tiers already ordered live trays first. Harness scenario 07d is new.
+
 - **A failed Spoolman write no longer loses a spool's owed grams (IN-1539).** The owed mark (IN-1493) was removed
   and saved while the finish collected its inputs, before the Spoolman write. If the write failed, the mark was
   gone, and the retry of the same finish charged the owed grams a second time. The finish now plans the take up
