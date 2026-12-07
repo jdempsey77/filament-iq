@@ -661,7 +661,8 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
 
     Matching strategy:
     1. Exact color + material match
-    2. Close color (distance < 30) + material match
+    2. Close color (distance < 30) + material match; live trays first (nearest colour among them), an Empty
+       tray only when no live tray is within the close tier
     2.5. Exact lot_nr_color + material match (fallback when tray/Spoolman color differs)
     3. Material-only match (if only one candidate)
     4. Leftover pairing (see _pair_leftovers): the unmatched filaments and the unmatched trays
@@ -702,7 +703,7 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
             })
             return matches, []
 
-    # IN-1497: a live tray before one that reads Empty (a run-out), then by slot, in every colour tier. After an
+    # IN-1497: a live tray before one that reads Empty (a run-out), then by slot, in every colour tier (in the close tier, ahead of colour distance). After an
     # auto-switch both trays hold the same filament; the live one printed the rest, and the runout split charges the
     # empty one its share. Matched to the empty tray, the whole print landed on a spool that had run out.
     candidates = sorted(available_slots.items(), key=lambda kv: (bool(kv[1].get("empty")), kv[0]))
@@ -716,6 +717,7 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
         best_slot = None
         best_method = None
         best_distance = 999.0
+        best_rank = None
 
         for slot, data in candidates:
             if slot in used_slots:
@@ -733,10 +735,16 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
                 if not _materials_match(data["material"], fil_material):
                     continue
                 dist = color_distance(fil_color, data["color_hex"])
-                if dist < 30 and dist < best_distance:
+                if dist >= 30:
+                    continue
+                # IN-1535: liveness outranks colour distance. A live tray beats an Empty one however much nearer
+                # the Empty tray's colour is; distance only ranks trays of the same liveness.
+                rank = (bool(data.get("empty")), dist)
+                if best_slot is None or rank < best_rank:
                     best_slot = slot
                     best_method = f"close_color_material(dist={dist:.1f})"
                     best_distance = dist
+                    best_rank = rank
 
         # Tier 2.5: exact lot_nr_color + material match
         if best_slot is None:
