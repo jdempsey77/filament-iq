@@ -181,6 +181,23 @@ def _decide_rfid(inp: SlotInput, min_g: float) -> SlotDecision:
                 skip_reason="RFID_DELTA_ZERO_SLICER_FALLBACK",
                 confidence=_threemf_confidence(inp.threemf_method),
             )
+        # IN-1575: a gauge delta far above a confident slicer figure is a bad start reading, not filament used
+        # (spool 140, 12-08: the tray read 100 % at print start, 450 g thirteen minutes earlier; 1000 - 180 = 820 g
+        # for a 257.6 g print). Same limit as a doubtful depletion. Only a high-confidence match overrides the gauge.
+        if (
+            inp.threemf_used_g is not None
+            and inp.threemf_used_g >= min_g
+            and _threemf_confidence(inp.threemf_method) == "high"
+            and rfid_consumption > depletion_suspect_limit(inp.threemf_used_g)
+        ):
+            return SlotDecision(
+                slot=inp.slot,
+                spool_id=inp.spool_id,
+                consumption_g=inp.threemf_used_g,
+                method="3mf",
+                skip_reason="RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK",
+                confidence=_threemf_confidence(inp.threemf_method),
+            )
         return SlotDecision(
             slot=inp.slot,
             spool_id=inp.spool_id,

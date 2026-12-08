@@ -573,7 +573,7 @@ def test_a2_notify_exception_does_not_abort_decisions_loop():
     # Override call_service: record all calls but raise for notify/ to simulate failure
     def failing_notify(service, **kwargs):
         app._service_calls.append({"service": service, **kwargs})
-        if service.startswith("notify/"):
+        if service.startswith(("notify/", "persistent_notification/")):   # IN-1575: depletion is a bell entry now
             raise RuntimeError("simulated push notification failure")
 
     app.call_service = failing_notify
@@ -677,7 +677,8 @@ def test_execute_writes_proceeds_on_fetch_failure():
 # ---------------------------------------------------------------------------
 
 def test_depletion_clears_slot_helper():
-    """On depletion: slot helper set to '', SLOT_HELPER_CLEARED_ON_DEPLETION logged, push fired."""
+    """On depletion: slot helper set to '', SLOT_HELPER_CLEARED_ON_DEPLETION logged, bell entry (IN-1575: no push;
+    the finish push already says DEPLETED)."""
     app = _TestableUsageSync(state_map={}, args={})
     # Default _spoolman_get returns remaining=100 — pre-write guard passes.
     recorder = SpoolmanRecorder()
@@ -701,12 +702,13 @@ def test_depletion_clears_slot_helper():
 
     assert _has_log(app, "SLOT_HELPER_CLEARED_ON_DEPLETION")
 
-    # Push notification must be fired
-    push_calls = [
+    # IN-1575: a bell entry, not a second push
+    bell_calls = [
         c for c in app._service_calls
-        if "notify" in c.get("service", "")
+        if c.get("service") == "persistent_notification/create"
         and "depleted" in c.get("title", "").lower()
     ]
-    assert len(push_calls) == 1, "depletion push notification must fire exactly once"
-    assert "47" in push_calls[0].get("message", "")
-    assert "slot 3" in push_calls[0].get("message", "").lower()
+    assert len(bell_calls) == 1, "depletion bell entry must be written exactly once"
+    assert "47" in bell_calls[0].get("message", "")
+    assert "slot 3" in bell_calls[0].get("message", "").lower()
+    assert not [c for c in app._service_calls if str(c.get("service", "")).startswith("notify/")]

@@ -802,6 +802,18 @@ class AmsPrintUsageSync(FilamentIQBase):
                     result.get("remaining_weight", 0)
                 )
                 decision.depleted = decision.post_write_remaining <= 0
+                # IN-1575: an RFID tray that still reads filament is not empty, whatever Spoolman says. Keep the
+                # spool bound and located; the deferred RFID reconcile sets Spoolman to the gauge.
+                if decision.depleted and self._is_rfid_slot(decision.slot):
+                    _gauge_now = self._read_fuel_gauge(decision.slot)
+                    if _gauge_now > 0:
+                        decision.depleted = False
+                        self.log(
+                            f"USAGE_DEPLETION_HELD slot={decision.slot} spool_id={decision.spool_id} "
+                            f"spoolman_remaining={decision.post_write_remaining:.1f} tray_gauge_g={_gauge_now:.1f} "
+                            f"— tray still reads filament; not marking the spool Empty",
+                            level="WARNING",
+                        )
                 self.log(
                     f"USAGE_PATCHED slot={decision.slot} "
                     f"spool_id={decision.spool_id} "
@@ -875,6 +887,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                         f"spool_id={decision.spool_id}",
                         level="INFO",
                     )
+                    # IN-1575: a bell entry only. The finish push already says DEPLETED and to bind a new spool.
                     try:
                         self.fiq_notify(
                             f"Spool depleted — slot {decision.slot}",
@@ -883,9 +896,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                                 f"Load a new spool and bind it to slot {decision.slot} "
                                 f"to resume tracking."
                             ),
-                            push=True,
-                            push_service=self.notify_service,
-                            tag=f"ams_bind_slot_{decision.slot}",
+                            notification_id=f"fiq_spool_depleted_slot_{decision.slot}",
                         )
                     except Exception as e:
                         self.log(
@@ -1214,7 +1225,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             )
             confidence_sym = _CONFIDENCE_SYMBOLS.get(d.confidence, "")
             method_label = _METHOD_LABELS.get(d.method, d.method)
-            depleted_tag = " \U0001faa3 DEPLETED" if d.depleted else ""
+            depleted_tag = (
+                f" \U0001faa3 DEPLETED: load a new spool and bind slot {d.slot}" if d.depleted else ""
+            )
             lines.append(
                 f"Slot {d.slot} ({spool_name}): "
                 f"-{d.consumption_g:.1f}g \u2192 {remaining_str} "
@@ -2279,6 +2292,14 @@ class AmsPrintUsageSync(FilamentIQBase):
         # delta; the slicer estimate was used instead.
         _input_by_slot = {inp.slot: inp for inp in slot_inputs}
         for d in all_decisions:
+            if d.skip_reason == "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK":
+                _inp = _input_by_slot.get(d.slot)
+                self.log(
+                    f"RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK slot={d.slot} spool_id={d.spool_id} "
+                    f"start_g={getattr(_inp, 'start_g', None)} end_g={getattr(_inp, 'end_g', None)} "
+                    f"threemf_used_g={d.consumption_g:.1f} — gauge delta far above the slicer; charging the slicer",
+                    level="WARNING",
+                )
             if d.skip_reason == "RFID_DELTA_ZERO_SLICER_FALLBACK":
                 _inp = _input_by_slot.get(d.slot)
                 if (
