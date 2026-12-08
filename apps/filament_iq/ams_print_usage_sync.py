@@ -84,6 +84,7 @@ def stale_elimination_slots(matched_slots, threemf_mtime, print_start_time):
 MAX_SEEN_JOBS = 50
 ACTIVE_PRINT_FILE = pathlib.Path(_DEFAULT_DATA_DIR) / "active_print.json"
 PRINT_HISTORY_DIR = pathlib.Path(_DEFAULT_DATA_DIR) / "print_history"
+CANCEL_WAIT_S = 20   # IN-1572: how long a failed print's push waits for a late stop event
 PRINT_HISTORY_MAX = 50
 
 # Notification display labels
@@ -1097,10 +1098,36 @@ class AmsPrintUsageSync(FilamentIQBase):
         """
         if not isinstance(data, dict) or data.get("type") != "event_print_canceled":
             return
-        if not self._job_key:
+        # the running job, or (when HA delivered "failed" first) the job whose failed push is being held
+        job_key = self._job_key or getattr(self, "_held_failed_job_key", "")
+        if not job_key:
             return
-        self._user_cancel_job_key = self._job_key
-        self.log(f"PRINT_STOPPED_BY_USER job_key={self._job_key}", level="INFO")
+        self._user_cancel_job_key = job_key
+        self.log(f"PRINT_STOPPED_BY_USER job_key={job_key}", level="INFO")
+
+    def _result_title(self, status: str, job_key: str) -> str:
+        if status in ("finish", "finished", "completed"):
+            return "\u2705 Print Complete"
+        user_stopped = bool(job_key) and getattr(self, "_user_cancel_job_key", "") == job_key
+        if status in ("failed", "error") and not user_stopped:
+            return "\u274c Print Failed"
+        return "\u26a0\ufe0f Print Cancelled"
+
+    def _push_result(self, title: str, message: str) -> None:
+        try:
+            self.fiq_notify(
+                title, message, push=True, push_service=self.notify_service,
+                tag="fiq-print-result",
+            )
+        except Exception as exc:
+            self.log(f"USAGE_NOTIFY_FAILED: {exc}", level="WARNING")
+
+    def _send_held_failed_push(self, kwargs):
+        """The held 'failed' push: titled now, so a stop event that came just after the status still counts."""
+        job_key = kwargs.get("job_key", "")
+        if getattr(self, "_held_failed_job_key", "") == job_key:
+            self._held_failed_job_key = ""
+        self._push_result(self._result_title(kwargs.get("status", "failed"), job_key), kwargs.get("message", ""))
 
     def _send_notification(
         self, decisions: list, task_name: str, status: str,
@@ -1113,14 +1140,6 @@ class AmsPrintUsageSync(FilamentIQBase):
         }
         if status not in _NOTIFY_STATES:
             return
-
-        user_stopped = bool(job_key) and getattr(self, "_user_cancel_job_key", "") == job_key
-        if status in ("finish", "finished", "completed"):
-            title = "\u2705 Print Complete"
-        elif status in ("failed", "error") and not user_stopped:
-            title = "\u274c Print Failed"
-        else:
-            title = "\u26a0\ufe0f Print Cancelled"
 
         if getattr(self, "_print_start_time", None) is not None:
             elapsed = time.time() - self._print_start_time
@@ -1170,13 +1189,15 @@ class AmsPrintUsageSync(FilamentIQBase):
         )
         message = "\n".join(lines)
 
-        try:
-            self.fiq_notify(
-                title, message, push=True, push_service=self.notify_service,
-                tag="fiq-print-result",
-            )
-        except Exception as exc:
-            self.log(f"USAGE_NOTIFY_FAILED: {exc}", level="WARNING")
+        # IN-1572 (gate on #157): HA can deliver the "failed" status before ha-bambulab's stop event. A failed push
+        # (and only that one) is held a few seconds so a stop that arrives just after is still titled Cancelled.
+        wait_s = int(getattr(self, "cancel_wait_s", CANCEL_WAIT_S))
+        if status in ("failed", "error") and wait_s > 0 and job_key \
+                and getattr(self, "_user_cancel_job_key", "") != job_key:
+            self._held_failed_job_key = job_key
+            self.run_in(self._send_held_failed_push, wait_s, job_key=job_key, status=status, message=message)
+            return
+        self._push_result(self._result_title(status, job_key), message)
 
     # ── legacy _handle_usage_event removed — lifecycle runs through
     # _on_print_status_change → _on_print_finish → _do_finish

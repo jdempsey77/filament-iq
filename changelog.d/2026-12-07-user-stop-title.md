@@ -4,3 +4,4 @@
 - HA's print status reads `failed` for a stop and a fault alike, so the title alone couldn't tell them apart.
 - A stop seen with no print running, or during an earlier print, doesn't relabel a later real failure.
 - Nothing else changes: when the push is sent, what is charged, and the Start path.
+- A failed print's push (and only that one) is held for `CANCEL_WAIT_S` (20 s) and titled when it goes out. A stop event that HA delivers just after the `failed` status still makes it "Print Cancelled". Finished and cancelled prints push at once, as before.

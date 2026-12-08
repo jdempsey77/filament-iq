@@ -59,10 +59,19 @@ def _push_titles(app):
     return [c.get("title", "") for c in app._service_calls if str(c.get("service", "")).startswith("notify/")]
 
 
+def _fire_timers(app):
+    """Run the timers the app scheduled, as AppDaemon would when they come due."""
+    calls, app._run_in_calls = app._run_in_calls, []
+    for c in calls:
+        kw = {k: v for k, v in c.items() if k not in ("callback", "delay")}
+        c["callback"](kw)
+
+
 def test_a_user_stop_pushes_print_cancelled():
     app = _app()
     _bambu_event(app, "event_print_canceled")
     app._on_print_finish("failed")
+    _fire_timers(app)
     titles = _push_titles(app)
     assert any("Print Cancelled" in t for t in titles), titles
     assert not any("Print Failed" in t for t in titles), titles
@@ -72,6 +81,7 @@ def test_a_real_failure_still_pushes_print_failed():
     app = _app()
     _bambu_event(app, "event_print_failed")
     app._on_print_finish("failed")
+    _fire_timers(app)
     titles = _push_titles(app)
     assert any("Print Failed" in t for t in titles), titles
 
@@ -81,6 +91,7 @@ def test_a_stop_during_an_earlier_print_does_not_relabel_the_next_failure():
     _bambu_event(app, "event_print_canceled")
     app._job_key = "job_b"   # job_a ended; a new print started and then really failed
     app._on_print_finish("failed")
+    _fire_timers(app)
     titles = _push_titles(app)
     assert any("Print Failed" in t for t in titles), titles
 
@@ -90,4 +101,22 @@ def test_a_stop_event_with_no_print_running_is_ignored():
     _bambu_event(app, "event_print_canceled")
     app._job_key = "job_c"
     app._on_print_finish("failed")
+    _fire_timers(app)
     assert any("Print Failed" in t for t in _push_titles(app))
+
+
+def test_a_stop_event_that_arrives_just_after_the_failed_status_still_counts():
+    # gate on #157: HA may deliver the "failed" status before bambu_lab_event; the failed push waits briefly for it
+    app = _app()
+    app._on_print_finish("failed")
+    assert _push_titles(app) == []                      # held: the title isn't decided yet
+    _bambu_event(app, "event_print_canceled")
+    _fire_timers(app)
+    titles = _push_titles(app)
+    assert len(titles) == 1 and "Print Cancelled" in titles[0], titles
+
+
+def test_a_finished_print_still_pushes_at_once():
+    app = _app()
+    app._on_print_finish("finish")
+    assert any("Print Complete" in t for t in _push_titles(app))
