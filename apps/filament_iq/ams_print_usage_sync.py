@@ -414,6 +414,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             self._task_name_entity,
         )
 
+        # IN-1572: HA's print status reads "failed" for a user stop too; ha-bambulab tells them apart on the bus.
+        self.listen_event(self._on_bambu_lab_event, "bambu_lab_event")
+
         # Phase 3: swap detection listeners + rehydration
         if self._lifecycle_phase3:
             for slot in sorted(self._tray_entity_by_slot.keys()):
@@ -1085,6 +1088,20 @@ class AmsPrintUsageSync(FilamentIQBase):
 
     # ── notification ───────────────────────────────────────────────────
 
+    def _on_bambu_lab_event(self, event_name, data, kwargs):
+        """IN-1572: remember a user stop for the print running now.
+
+        The printer reports a stop as gcode_state FAILED, so the print status alone says "failed". ha-bambulab fires
+        `bambu_lab_event` type `event_print_canceled` for a stop (print_error 50348044) and `event_print_failed` only
+        for a real fault. Only the push title reads this; what is charged and when the push is sent don't change.
+        """
+        if not isinstance(data, dict) or data.get("type") != "event_print_canceled":
+            return
+        if not self._job_key:
+            return
+        self._user_cancel_job_key = self._job_key
+        self.log(f"PRINT_STOPPED_BY_USER job_key={self._job_key}", level="INFO")
+
     def _send_notification(
         self, decisions: list, task_name: str, status: str,
         print_weight_g: float, job_key: str,
@@ -1097,9 +1114,10 @@ class AmsPrintUsageSync(FilamentIQBase):
         if status not in _NOTIFY_STATES:
             return
 
+        user_stopped = bool(job_key) and getattr(self, "_user_cancel_job_key", "") == job_key
         if status in ("finish", "finished", "completed"):
             title = "\u2705 Print Complete"
-        elif status in ("failed", "error"):
+        elif status in ("failed", "error") and not user_stopped:
             title = "\u274c Print Failed"
         else:
             title = "\u26a0\ufe0f Print Cancelled"
