@@ -417,6 +417,7 @@ class AmsPrintUsageSync(FilamentIQBase):
 
         # IN-1572: HA's print status reads "failed" for a user stop too; ha-bambulab tells them apart on the bus.
         self.listen_event(self._on_bambu_lab_event, "bambu_lab_event")
+        self._send_held_push_after_restart()   # IN-1573: a push held when AppDaemon stopped
 
         # Phase 3: swap detection listeners + rehydration
         if self._lifecycle_phase3:
@@ -1104,6 +1105,10 @@ class AmsPrintUsageSync(FilamentIQBase):
             return
         self._user_cancel_job_key = job_key
         self.log(f"PRINT_STOPPED_BY_USER job_key={job_key}", level="INFO")
+        held = self._read_held_push()
+        if held and held.get("job_key") == job_key:   # IN-1573: a restart inside the hold keeps the stop
+            held["stopped"] = True
+            self._write_held_push(held)
 
     def _result_title(self, status: str, job_key: str) -> str:
         if status in ("finish", "finished", "completed"):
@@ -1128,6 +1133,49 @@ class AmsPrintUsageSync(FilamentIQBase):
         if getattr(self, "_held_failed_job_key", "") == job_key:
             self._held_failed_job_key = ""
         self._push_result(self._result_title(kwargs.get("status", "failed"), job_key), kwargs.get("message", ""))
+        held = self._read_held_push()
+        if held and held.get("job_key") == job_key:
+            self._drop_held_push()
+
+    # ── IN-1573: a held push survives an AppDaemon restart ─────────────
+
+    def _held_push_file(self) -> pathlib.Path:
+        return self._active_print_file.with_name("held_push.json")
+
+    def _read_held_push(self) -> dict:
+        try:
+            data = json.loads(self._held_push_file().read_text())
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_held_push(self, record: dict) -> None:
+        """Best effort: a write that fails never stops the push itself (it is still held in memory)."""
+        try:
+            path = self._held_push_file()
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(record))
+            tmp.replace(path)
+        except Exception as exc:
+            self.log(f"HELD_PUSH_WRITE_FAILED: {exc}", level="WARNING")
+
+    def _drop_held_push(self) -> None:
+        try:
+            self._held_push_file().unlink(missing_ok=True)
+        except Exception as exc:
+            self.log(f"HELD_PUSH_DROP_FAILED: {exc}", level="WARNING")
+
+    def _send_held_push_after_restart(self) -> None:
+        """On start: a push that was held when AppDaemon stopped goes out now (once), titled as it would have been."""
+        held = self._read_held_push()
+        if not held.get("job_key"):
+            return
+        job_key = str(held["job_key"])
+        if held.get("stopped"):
+            self._user_cancel_job_key = job_key
+        self._push_result(self._result_title(str(held.get("status", "failed")), job_key), str(held.get("message", "")))
+        self._drop_held_push()
+        self.log(f"HELD_PUSH_SENT_AFTER_RESTART job_key={job_key} stopped={bool(held.get('stopped'))}", level="INFO")
 
     def _send_notification(
         self, decisions: list, task_name: str, status: str,
@@ -1195,6 +1243,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         if status in ("failed", "error") and wait_s > 0 and job_key \
                 and getattr(self, "_user_cancel_job_key", "") != job_key:
             self._held_failed_job_key = job_key
+            self._write_held_push({"job_key": job_key, "status": status, "message": message, "stopped": False})
             self.run_in(self._send_held_failed_push, wait_s, job_key=job_key, status=status, message=message)
             return
         self._push_result(self._result_title(status, job_key), message)
