@@ -81,6 +81,7 @@ def _finish_app(end_gauge="180.0", spoolman_after=192.36):
     )
     app._state_map.update(_rfid_tag_uid_for_slots(app, [3]))
     entity = app._tray_entity_by_slot[3]
+    app._state_map[entity] = "Bambu Lab Tough+ Gray PLA"         # a loaded tray's state is its filament name
     app._state_map[f"{entity}::color"] = "8e9089"
     app._state_map[f"{entity}::type"] = "pla"
     app._threemf_data = [{"index": 1, "used_g": 257.64, "color_hex": "8e9089", "material": "pla"}]
@@ -146,3 +147,25 @@ def test_depletion_leaves_a_bell_entry_not_a_second_push():
     assert _pushes(app) == []
     bells = [c for c in app._service_calls if c.get("service") == "persistent_notification/create"]
     assert len(bells) == 1 and "slot 3" in bells[0].get("message", "").lower()
+
+
+def test_a_tray_reading_empty_with_a_stale_gauge_is_still_depleted():
+    """Gate follow-up on #159: the hold needs filament in the tray, not just a gauge entity that kept an old value."""
+    app, recorder = _finish_app(end_gauge="180.0", spoolman_after=0.0)
+    entity = app._tray_entity_by_slot[3]
+    app._state_map[entity] = "Empty"
+    app._state_map[f"{entity}::tag_uid"] = "0000000000000000"
+    assert not app._is_tray_physically_present(3)
+    app._do_finish("finish")
+    recorder.assert_patched_location(140, "Empty")
+    assert not _has_log(app, "USAGE_DEPLETION_HELD")
+
+
+def test_a_tray_state_empty_with_a_stale_tag_and_gauge_is_still_depleted():
+    """Gate follow-up on #159: the tray's own state says Empty; a tag and gauge that kept old values don't hold it."""
+    app, recorder = _finish_app(end_gauge="180.0", spoolman_after=0.0)
+    app._state_map[app._tray_entity_by_slot[3]] = "Empty"
+    assert app._is_rfid_slot(3)                       # the tag kept its old value
+    app._do_finish("finish")
+    recorder.assert_patched_location(140, "Empty")
+    assert not _has_log(app, "USAGE_DEPLETION_HELD")

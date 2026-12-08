@@ -806,7 +806,11 @@ class AmsPrintUsageSync(FilamentIQBase):
                 # spool bound and located; the deferred RFID reconcile sets Spoolman to the gauge.
                 if decision.depleted and self._is_rfid_slot(decision.slot):
                     _gauge_now = self._read_fuel_gauge(decision.slot)
-                    if _gauge_now > 0:
+                    _tray_entity = self._tray_entity_by_slot.get(decision.slot)
+                    _tray_state = str(self.get_state(_tray_entity) or "").strip().lower() if _tray_entity else ""
+                    # Gate follow-up on #159: a tray whose own state says Empty is empty, whatever its tag and
+                    # gauge entities kept.
+                    if _gauge_now > 0 and _tray_state not in ("", "empty", "unknown", "unavailable"):
                         decision.depleted = False
                         self.log(
                             f"USAGE_DEPLETION_HELD slot={decision.slot} spool_id={decision.spool_id} "
