@@ -1120,9 +1120,11 @@ class AmsPrintUsageSync(FilamentIQBase):
 
     def _push_result(self, title: str, message: str) -> None:
         try:
+            # IN-1571: the print result push opens result_tap_url (apps.yaml; print ops) when set, else today's link.
             self.fiq_notify(
                 title, message, push=True, push_service=self.notify_service,
                 tag="fiq-print-result",
+                url=str(self.args.get("result_tap_url") or "").strip() or None,
             )
         except Exception as exc:
             self.log(f"USAGE_NOTIFY_FAILED: {exc}", level="WARNING")
