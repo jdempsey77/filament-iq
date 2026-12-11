@@ -138,10 +138,15 @@ class FilamentIQBase(hass.Hass):
     def _fiq_ha_state_ready(self) -> bool:
         """True when the app may start. Otherwise log, schedule another try of initialize(), and return False."""
         entity = self._fiq_ha_state_entity()
-        if entity is None or self.entity_exists(entity):
+        try:
+            ready = entity is None or self.entity_exists(entity)
+            why = "not found"
+        except Exception as exc:  # an AppDaemon whose check raises on a None state cache: not ready, retry anyway
+            ready, why = False, f"check failed ({type(exc).__name__}: {exc})"
+        if ready:
             self._fiq_note_ha_state_ready()
             return True
-        self._fiq_wait_for_ha_state(entity)
+        self._fiq_wait_for_ha_state(entity, why)
         return False
 
     def _fiq_note_ha_state_ready(self) -> None:
@@ -150,15 +155,15 @@ class FilamentIQBase(hass.Hass):
             self.log(f"HA_STATE_READY after {attempts} attempt(s) — initialising", level="INFO")
         self._fiq_ha_state_attempts = 0
 
-    def _fiq_wait_for_ha_state(self, entity) -> None:
+    def _fiq_wait_for_ha_state(self, entity, why="not found") -> None:
         attempts = getattr(self, "_fiq_ha_state_attempts", 0) + 1
         self._fiq_ha_state_attempts = attempts
         retry_s = self.FIQ_HA_STATE_RETRY_S
         if attempts == 1:
-            self.log(f"HA_STATE_NOT_READY {entity} not found — retrying in {retry_s}s", level="WARNING")
+            self.log(f"HA_STATE_NOT_READY {entity} {why} — retrying in {retry_s}s", level="WARNING")
         elif attempts % self.FIQ_HA_STATE_LOG_EVERY == 0:
             self.log(
-                f"HA_STATE_NOT_READY {entity} still not found after {attempts} attempts "
+                f"HA_STATE_NOT_READY {entity} still {why} after {attempts} attempts "
                 f"(~{(attempts - 1) * retry_s}s) — retrying in {retry_s}s. If HA is up, AppDaemon's state "
                 f"cache did not load (get_states timed out): restart the AppDaemon add-on",
                 level="ERROR",

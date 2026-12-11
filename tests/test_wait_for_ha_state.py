@@ -113,3 +113,23 @@ def test_app_without_a_printer_starts_at_once(tmp_path):
     app.args["data_dir"] = str(tmp_path)
     app.initialize()
     assert app.started
+
+
+class _CacheThatRaises(dict):
+    """An AppDaemon whose entity check raises on an empty (None) state cache instead of answering False."""
+
+    def __contains__(self, key):
+        raise TypeError("argument of type 'NoneType' is not iterable")
+
+
+def test_an_entity_check_that_raises_counts_as_not_ready_and_still_retries(tmp_path, monkeypatch):
+    h = fiq_harness.Harness({"slots": [], "timeline": []}, tmp_path)
+    h.patch_edges(monkeypatch)
+    h.ha.entities = _CacheThatRaises(h.ha.entities)
+    h._start_apps()
+    assert h.ha.listeners == []
+    for app in _apps(h):
+        not_ready = _lines(app, "HA_STATE_NOT_READY")
+        assert len(not_ready) == 1, app.logs
+        assert "TypeError" in not_ready[0][1], not_ready
+        assert [t for t in h.ha.timers if t[2] is app], f"{app.name}: no retry scheduled"
