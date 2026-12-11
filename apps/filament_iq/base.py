@@ -89,10 +89,15 @@ class FilamentIQBase(hass.Hass):
         loads, self-heals (dismiss-all if already paused), and the pause
         listener registers automatically — no per-app wiring required.
 
+        First, an app that reads printer state waits for HA's state
+        (_fiq_ha_state_ready, IN-1697): if the printer's print_status entity
+        is not in AppDaemon's state yet, nothing is wired and initialize()
+        is tried again later.
+
         Two hard guarantees, verified by tests:
-        - The subclass's own initialize() always runs, no matter what
-          _fiq_bootstrap() does (even an exception escaping every internal
-          try/except there is still caught here).
+        - Once that state is there, the subclass's own initialize() always
+          runs, no matter what _fiq_bootstrap() does (even an exception
+          escaping every internal try/except there is still caught here).
         - A sentinel on the wrapper (_fiq_is_wrapped) makes wrapping
           idempotent, so a partial module reload that re-triggers
           __init_subclass__ on an already-wrapped method cannot stack a
@@ -106,6 +111,8 @@ class FilamentIQBase(hass.Hass):
                 # calling it and rejects anything other than (self) — no
                 # *args/**kwargs passthrough here, and it is always called
                 # with zero arguments in practice.
+                if not self._fiq_ha_state_ready():
+                    return None
                 try:
                     self._fiq_bootstrap()
                 except Exception as exc:
@@ -116,6 +123,55 @@ class FilamentIQBase(hass.Hass):
                 return orig_initialize(self)
             _fiq_wrapped_initialize._fiq_is_wrapped = True
             cls.initialize = _fiq_wrapped_initialize
+
+    # IN-1697: after an HA restart AppDaemon can start the apps on an empty state cache (its get_states request
+    # timed out while HA was still starting). An app that reads printer state waits for it instead of wiring blind.
+    FIQ_HA_STATE_RETRY_S = 30
+    FIQ_HA_STATE_LOG_EVERY = 10  # attempts between log lines while still waiting (5 min at 30 s)
+
+    def _fiq_ha_state_entity(self):
+        """The entity whose presence shows HA's state is loaded, or None for an app that reads no printer state."""
+        if not str(self.args.get("printer_serial", "") or "").strip():
+            return None
+        return f"sensor.{self._build_entity_prefix()}_print_status"
+
+    def _fiq_ha_state_ready(self) -> bool:
+        """True when the app may start. Otherwise log, schedule another try of initialize(), and return False."""
+        entity = self._fiq_ha_state_entity()
+        try:
+            ready = entity is None or self.entity_exists(entity)
+            why = "not found"
+        except Exception as exc:  # an AppDaemon whose check raises on a None state cache: not ready, retry anyway
+            ready, why = False, f"check failed ({type(exc).__name__}: {exc})"
+        if ready:
+            self._fiq_note_ha_state_ready()
+            return True
+        self._fiq_wait_for_ha_state(entity, why)
+        return False
+
+    def _fiq_note_ha_state_ready(self) -> None:
+        attempts = getattr(self, "_fiq_ha_state_attempts", 0)
+        if attempts:
+            self.log(f"HA_STATE_READY after {attempts} attempt(s) — initialising", level="INFO")
+        self._fiq_ha_state_attempts = 0
+
+    def _fiq_wait_for_ha_state(self, entity, why="not found") -> None:
+        attempts = getattr(self, "_fiq_ha_state_attempts", 0) + 1
+        self._fiq_ha_state_attempts = attempts
+        retry_s = self.FIQ_HA_STATE_RETRY_S
+        if attempts == 1:
+            self.log(f"HA_STATE_NOT_READY {entity} {why} — retrying in {retry_s}s", level="WARNING")
+        elif attempts % self.FIQ_HA_STATE_LOG_EVERY == 0:
+            self.log(
+                f"HA_STATE_NOT_READY {entity} still {why} after {attempts} attempts "
+                f"(~{(attempts - 1) * retry_s}s) — retrying in {retry_s}s. If HA is up, AppDaemon's state "
+                f"cache did not load (get_states timed out): restart the AppDaemon add-on",
+                level="ERROR",
+            )
+        self.run_in(self._fiq_retry_initialize, retry_s)
+
+    def _fiq_retry_initialize(self, kwargs) -> None:
+        self.initialize()
 
     def _fiq_bootstrap(self) -> None:
         """Run once, right before an app's own initialize() logic. Every
