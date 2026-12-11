@@ -531,6 +531,9 @@ class AmsRfidReconcile(FilamentIQBase):
         self.listen_event(self._on_unbind_request, SLOT_UNBIND_EVENT)
         self.listen_event(self._on_validate_event, "AMS_RFID_VALIDATE")
         self.listen_event(self._on_homeassistant_start, "homeassistant_started")
+        # IN-1688: AppDaemon fires plugin_started each time its HA connection comes back (an HA restart reconnects
+        # without re-initializing this app). Refill a blanked persisted serial then.
+        self.listen_event(self._on_plugin_started, "plugin_started")
 
         # v1.9.0: external spool listener
         if self._external_slot is not None:
@@ -562,7 +565,34 @@ class AmsRfidReconcile(FilamentIQBase):
         self.log(f"AMS RFID reconcile initialized (evidence_log_path={self.evidence_log_path})")
 
     def _on_homeassistant_start(self, event_name, data, kwargs):
+        self._refill_serial_if_blank("homeassistant_started")
         self._schedule_reconcile("homeassistant_started")
+
+    def _on_plugin_started(self, event_name, data, kwargs):
+        self._refill_serial_if_blank("plugin_started")
+
+    def _refill_serial_if_blank(self, trigger):
+        """IN-1688: after HA comes back, write the configured serial into a BLANK persisted-serial helper.
+
+        Only blank is refilled. A set value is left alone, even one that differs from the config: a real printer
+        swap is detected and quarantined by the startup path (_maybe_quarantine_for_serial_change, TRAP A9
+        ordering), never here. "unknown"/"unavailable" mean the helper is not ready, not blank. No quarantine
+        and no reconcile ordering is touched here.
+        """
+        if not self._serial_detection_enabled:
+            return
+        persisted_raw = self._get_helper_state(self._last_printer_serial_entity)
+        if persisted_raw is None:
+            return
+        persisted = str(persisted_raw).strip()
+        if persisted != "":
+            return
+        current_serial = str(self.args.get("printer_serial", "")).strip().lower()
+        if not current_serial:
+            self.log(f"SERIAL_REFILL_SKIPPED trigger={trigger} reason=no_configured_serial", level="WARNING")
+            return
+        self._set_helper(self._last_printer_serial_entity, current_serial)
+        self.log(f"SERIAL_REFILLED trigger={trigger} — persisted serial was blank", level="WARNING")
 
     def _on_print_active_change(self, entity, attribute, old, new, kwargs):
         """Track print-active transitions for reconcile freeze/thaw."""
