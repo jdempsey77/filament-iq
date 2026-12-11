@@ -109,6 +109,7 @@ def test_initialize_listens_for_both_reconnect_events():
     r.listen_event = lambda cb, event=None, **k: events.setdefault(event, cb)
     r._validate_config = lambda *a, **k: None
     r._check_spoolman_connectivity = lambda: None
+    r.entity_exists = lambda *a, **k: True  # HA's state is loaded (IN-1697: otherwise initialize() waits, wiring nothing)
     AmsRfidReconcile.initialize(r)
     assert events.get("plugin_started") == r._on_plugin_started
     assert events.get("homeassistant_started") == r._on_homeassistant_start
