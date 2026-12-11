@@ -1673,6 +1673,20 @@ class AmsPrintUsageSync(FilamentIQBase):
         except Exception as e:
             self.log(f"LIFECYCLE: Failed to write start_json helper: {e}", level="WARNING")
 
+    @staticmethod
+    def _new_job_key(task_name):
+        """A print's job key: its task name with spaces as _, then _<start epoch>."""
+        return f"{task_name.replace(' ', '_')}_{int(time.time())}"
+
+    @staticmethod
+    def _job_key_is_for_task(job_key, task_name):
+        """True when `job_key` was built for `task_name`: the key is the task part alone
+        (the empty-helper fallback) or the task part, '_', then an epoch."""
+        task_part = task_name.replace(" ", "_")
+        if job_key == task_part:
+            return True
+        return job_key.startswith(task_part + "_") and job_key[len(task_part) + 1:].isdigit()
+
     def _on_print_start(self):
         """Phase 1 print start handler: job key, start snapshot, HA helpers.
 
@@ -1694,7 +1708,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._write_threemf_sensor()
         self._write_makerworld_sensors()
         task_name = str(self.get_state(self._task_name_entity) or "")
-        self._job_key = f"{task_name.replace(' ', '_')}_{int(time.time())}"
+        self._job_key = self._new_job_key(task_name)
         self._job_task_name = task_name.strip()
         self._task_seen_ts = self._task_first_seen_ts()
         self._start_snapshot = self._build_start_snapshot()
@@ -1707,14 +1721,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             )
         except Exception as e:
             self.log(f"LIFECYCLE: Failed to set print_active: {e}", level="WARNING")
-        try:
-            self.call_service(
-                "input_text/set_value",
-                entity_id=self._job_key_entity,
-                value=self._job_key,
-            )
-        except Exception as e:
-            self.log(f"LIFECYCLE: Failed to write job_key helper: {e}", level="WARNING")
+        self._write_job_key_helper()
         self._write_start_json_helper()
 
         self._spool_id_snapshot = {}
@@ -2493,38 +2500,14 @@ class AmsPrintUsageSync(FilamentIQBase):
         # Phase 1: rebuild start snapshot
         recovered = False   # start weights came from the helper (taken at print start), not rebuilt now
         if self._lifecycle_phase1:
+            task_name = str(self.get_state(self._task_name_entity) or "")
+            helper_key = str(self.get_state(self._job_key_entity) or "").strip()
+            # IN-1698: the helpers can still hold the previous print's job (the apps were
+            # blind when this print started). Then neither its key nor its start weights apply.
+            helper_stale = self._helper_job_is_stale(helper_key, task_name)
             # Try to recover from HA helper first
-            try:
-                raw = str(self.get_state(self._start_json_entity) or "").strip()
-                if raw and raw not in ("{}", "unknown", "unavailable"):
-                    parsed = json.loads(raw)
-                    if isinstance(parsed, dict) and parsed:
-                        self._start_snapshot = {int(k): float(v) for k, v in parsed.items()}
-                        recovered = True
-                        self.log(
-                            f"REHYDRATE_START_SNAPSHOT_RECOVERED from helper: {self._start_snapshot}",
-                            level="INFO",
-                        )
-                        # Only RFID slots — non-RFID Spoolman fallback of 0.0
-                        # is valid (startup race), not implausible.
-                        implausible = [
-                            slot for slot, g in self._start_snapshot.items()
-                            if g == 0.0
-                            and self._is_rfid_slot(slot)
-                            and self._read_spool_id(slot) > 0
-                            and self._is_tray_physically_present(slot)
-                        ]
-                        for slot in implausible:
-                            self.log(
-                                f"SNAPSHOT_IMPLAUSIBLE_REHYDRATE slot={slot} "
-                                f"spool_id={self._read_spool_id(slot)} "
-                                f"— removed from recovered snapshot "
-                                f"(fuel gauge stale in helper)",
-                                level="WARNING",
-                            )
-                            del self._start_snapshot[slot]
-            except Exception as e:
-                self.log(f"REHYDRATE: Failed to recover start_json: {e}", level="WARNING")
+            if not helper_stale:
+                recovered = self._recover_start_snapshot_from_helper()
             if not recovered:
                 self._start_snapshot = self._build_start_snapshot()
                 self._write_start_json_helper()
@@ -2540,14 +2523,20 @@ class AmsPrintUsageSync(FilamentIQBase):
             # Read full job_key from HA helper — it holds the timestamp-suffixed key
             # and survives AppDaemon restarts. Only fall back to task_name if empty.
             # IMPORTANT: do NOT overwrite the helper when it already has the correct key.
-            task_name = str(self.get_state(self._task_name_entity) or "")
-            helper_key = str(self.get_state(self._job_key_entity) or "").strip()
             if self._job_key:
                 self.log(
                     "REHYDRATE_SUPPRESSED: live job_key already set "
                     f"({self._job_key}), ignoring helper value",
                     level="DEBUG",
                 )
+            elif helper_stale:
+                self._job_key = self._new_job_key(task_name)
+                self.log(
+                    f"REHYDRATE_JOB_KEY_MISMATCH helper={helper_key} live={task_name.strip()} "
+                    f"— new job_key={self._job_key}",
+                    level="WARNING",
+                )
+                self._write_job_key_helper()
             elif helper_key and helper_key not in ("unknown", "unavailable"):
                 self._job_key = helper_key
                 self.log(
@@ -2560,14 +2549,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                     f"REHYDRATE_JOB_KEY_FROM_TASK_NAME job_key={self._job_key}",
                     level="INFO",
                 )
-                try:
-                    self.call_service(
-                        "input_text/set_value",
-                        entity_id=self._job_key_entity,
-                        value=self._job_key,
-                    )
-                except Exception:
-                    pass
+                self._write_job_key_helper()
             # Record the open job's task name (used by _is_different_job) only
             # when the restored key really belongs to the task now printing.
             _task = task_name.strip()
@@ -2634,6 +2616,65 @@ class AmsPrintUsageSync(FilamentIQBase):
             # Let HA's entities settle after the restart, then finish through the normal path.
             # IN-1236: say whether the start weights survived; a snapshot rebuilt now reads the gauges AFTER the print.
             self.run_in(self._finish_after_rehydrate, 10, status=current_status, start_recovered=recovered)
+
+    def _helper_job_is_stale(self, helper_key, task_name) -> bool:
+        """True when the job-key helper holds a key, the live task name is readable, and the
+        key was not built for that task: the helper is left over from an earlier print.
+        An unreadable task name proves nothing, so the helper is trusted as before."""
+        task = task_name.strip()
+        if not helper_key or helper_key in ("unknown", "unavailable"):
+            return False
+        if task in ("", "unknown", "unavailable"):
+            return False
+        return not self._job_key_is_for_task(helper_key, task)
+
+    def _recover_start_snapshot_from_helper(self) -> bool:
+        """Load the start weights saved in the start-JSON helper at print start. True when loaded."""
+        try:
+            raw = str(self.get_state(self._start_json_entity) or "").strip()
+            if not raw or raw in ("{}", "unknown", "unavailable"):
+                return False
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict) or not parsed:
+                return False
+            self._start_snapshot = {int(k): float(v) for k, v in parsed.items()}
+        except Exception as e:
+            self.log(f"REHYDRATE: Failed to recover start_json: {e}", level="WARNING")
+            return False
+        self.log(
+            f"REHYDRATE_START_SNAPSHOT_RECOVERED from helper: {self._start_snapshot}",
+            level="INFO",
+        )
+        # Only RFID slots — non-RFID Spoolman fallback of 0.0
+        # is valid (startup race), not implausible.
+        implausible = [
+            slot for slot, g in self._start_snapshot.items()
+            if g == 0.0
+            and self._is_rfid_slot(slot)
+            and self._read_spool_id(slot) > 0
+            and self._is_tray_physically_present(slot)
+        ]
+        for slot in implausible:
+            self.log(
+                f"SNAPSHOT_IMPLAUSIBLE_REHYDRATE slot={slot} "
+                f"spool_id={self._read_spool_id(slot)} "
+                f"— removed from recovered snapshot "
+                f"(fuel gauge stale in helper)",
+                level="WARNING",
+            )
+            del self._start_snapshot[slot]
+        return True
+
+    def _write_job_key_helper(self):
+        """Write self._job_key to the HA job-key helper (survives AppDaemon restarts)."""
+        try:
+            self.call_service(
+                "input_text/set_value",
+                entity_id=self._job_key_entity,
+                value=self._job_key,
+            )
+        except Exception as e:
+            self.log(f"LIFECYCLE: Failed to write job_key helper: {e}", level="WARNING")
 
     def _helper_print_active(self) -> bool:
         try:

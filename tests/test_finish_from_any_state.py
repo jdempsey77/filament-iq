@@ -228,7 +228,6 @@ def test_task_name_change_with_no_open_job_is_ignored(tmp_path):
     "task,expected",
     [
         ("bracket_v2 Plate 1", "bracket_v2 Plate 1"),  # key belongs to this task
-        ("hinge_r3 Plate 2", ""),                      # key is from another job
         ("unavailable", ""),
     ],
 )
@@ -241,6 +240,18 @@ def test_rehydrate_restores_task_name_only_when_job_key_matches(tmp_path, task, 
 
     assert app._job_key == "bracket_v2_Plate_1_1700000000"
     assert app._job_task_name == expected
+
+
+def test_rehydrate_with_another_jobs_key_opens_a_job_for_the_live_task(tmp_path):
+    # IN-1698: the helper's key is from another job, so it is not reused (tests/test_rehydrate_job_key.py)
+    app = _make_app(tmp_path, task="hinge_r3 Plate 2")
+    app._state_map[app._print_status_entity] = "running"
+    app._state_map[app._job_key_entity] = "bracket_v2_Plate_1_1700000000"
+
+    app._rehydrate_print_state()
+
+    assert app._job_key.startswith("hinge_r3_Plate_2_")
+    assert app._job_task_name == "hinge_r3 Plate 2"
 
 
 # ── the 61-second dropout, end to end, non-RFID slot ──────────────────
