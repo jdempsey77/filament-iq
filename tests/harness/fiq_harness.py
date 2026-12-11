@@ -21,8 +21,8 @@ if _APPS not in sys.path:
     sys.path.insert(0, _APPS)
 
 # The apps import `hassapi`: tests/conftest.py installs the one fake for every test module (IN-1502). The harness
-# subclasses override every Hass API the apps call (get_state, set_state, listen_state, listen_event, run_in,
-# call_service, log).
+# subclasses override every Hass API the apps call (get_state, entity_exists, set_state, listen_state, listen_event,
+# run_in, call_service, log).
 
 from filament_iq import ams_print_usage_sync as _usage_mod  # noqa: E402
 from filament_iq import runout_tracker as _runout_mod  # noqa: E402
@@ -318,6 +318,9 @@ def _bind_app(cls):
         def get_state(self, entity_id=None, attribute=None, **kw):
             return self._ha.get_state(entity_id, attribute)
 
+        def entity_exists(self, entity_id, namespace=None, **kw):
+            return entity_id in self._ha.entities
+
         def set_state(self, entity_id, state=None, attributes=None, **kw):
             self._ha.set(entity_id, state, attributes)
 
@@ -513,10 +516,14 @@ class Harness:
         else:
             raise ValueError(f"unknown event {kind!r}")
 
-    def run(self, monkeypatch):
+    def patch_edges(self, monkeypatch):
+        """Point Spoolman (urllib) and the usage app's clock at the fakes."""
         monkeypatch.setattr(urllib.request, "urlopen", self.spoolman.urlopen)
         monkeypatch.setattr(_usage_mod, "time", _time_module(self.clock))
         monkeypatch.setattr(_usage_mod, "datetime", _datetime_module(self.clock))
+
+    def run(self, monkeypatch):
+        self.patch_edges(monkeypatch)
         self._seed_entities()
         self._start_apps()
         self.ha.advance_to(self.clock.now + 20)       # runout tracker startup_init, app settle
