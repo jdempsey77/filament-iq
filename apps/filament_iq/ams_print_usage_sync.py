@@ -198,6 +198,8 @@ def weight_is_stale(changed_ts, task_seen_ts):
 
 
 class AmsPrintUsageSync(FilamentIQBase):
+    # IN-1725: slots whose depletion the chain matcher proved by segment order (charged their exact remaining).
+    _runout_exact_depleted = frozenset()
 
     def initialize(self):
         # Validate required config first
@@ -469,14 +471,24 @@ class AmsPrintUsageSync(FilamentIQBase):
             self.log(f"RUNOUT_CHAIN_SKIP reason={reason} trays={sorted(self._trays_used)}", level="INFO")
             return {}
 
+        self._runout_exact_depleted = frozenset()
         empty, loaded = [], []
         for slot in sorted(self._trays_used):
             entity = self._tray_entity_by_slot.get(slot)
             state = str(self.get_state(entity) or "").strip() if entity else ""
             (empty if state == "Empty" else loaded).append(slot)
-        if len(empty) != 1 or len(loaded) != 1:
+        if len(empty) == 2:
+            # IN-1725: both read Empty at the finish, so tray state cannot tell them apart. The order the
+            # trays were active in can.
+            order = self._runout_order_by_segments(*empty)
+            if order is None:
+                return skip("both_empty_order_unclear")
+            depleted_slot, finishing_slot = order
+            self._runout_exact_depleted = frozenset({depleted_slot})
+        elif len(empty) == 1 and len(loaded) == 1:
+            depleted_slot, finishing_slot = empty[0], loaded[0]
+        else:
             return skip("need_one_empty_one_loaded")
-        depleted_slot, finishing_slot = empty[0], loaded[0]
 
         times = self._summarize_tray_times()
         if times.get(depleted_slot, 0.0) <= 0 or times.get(finishing_slot, 0.0) <= 0:
@@ -513,6 +525,24 @@ class AmsPrintUsageSync(FilamentIQBase):
             level="INFO",
         )
         return {finishing_slot: (used_g, "runout_chain_force")}
+
+    def _runout_order_by_segments(self, slot_a: int, slot_b: int):
+        """IN-1725. (depleted_slot, finishing_slot) from when the two trays were active, or None if unclear.
+
+        The depleted tray's last segment closed before the finishing tray's last segment opened, while the
+        print went on. Overlapping segments, a missing segment, or both still open give None (fail closed).
+        """
+        last = {}
+        for slot in (slot_a, slot_b):
+            segs = self._tray_active_times.get(slot) or []
+            if not segs or not segs[-1].get("start"):
+                return None
+            last[slot] = segs[-1]
+        for first, second in ((slot_a, slot_b), (slot_b, slot_a)):
+            end = last[first].get("end")
+            if end is not None and end <= last[second]["start"]:
+                return first, second
+        return None
 
     def _detect_runout_split(
         self,
@@ -572,7 +602,10 @@ class AmsPrintUsageSync(FilamentIQBase):
         finishing_seconds = tray_times.get(finishing_slot, 0.0)
         total_seconds = depleted_seconds + finishing_seconds
 
-        if depleted_seconds > 0 and total_seconds > 0:
+        if (
+            depleted_seconds > 0 and total_seconds > 0
+            and depleted_slot not in self._runout_exact_depleted
+        ):
             depleted_share = round((depleted_seconds / total_seconds) * total_3mf_g, 2)
             finishing_share = round(total_3mf_g - depleted_share, 2)
             split_method = "time_weighted"
@@ -684,7 +717,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             # For runout_split_depleted slots, use threemf_used_g directly
             # as spoolman_remaining so the engine's max() is a no-op.
             spoolman_remaining = None
-            if threemf_method == "runout_split_depleted":
+            if threemf_method in _RUNOUT_SPLIT_METHODS:
+                # IN-1725: the finishing spool may read Empty at the finish too; its share is what it used, not
+                # its whole remaining (IN-1575: Empty alone is not depletion).
                 spoolman_remaining = threemf_used_g
             elif not is_rfid and tray_empty:
                 cached = spools_cache.get(spool_id)

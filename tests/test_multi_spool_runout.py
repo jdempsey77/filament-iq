@@ -7,6 +7,7 @@ slot, consumption must be split: depleted slot gets spoolman_remaining,
 finishing slot gets total_3mf_g - depleted_share.
 """
 
+import datetime
 import json
 import os
 import sys
@@ -590,3 +591,69 @@ def test_runout_chain_skips_when_spoolman_does_not_know_a_spool():
     app._spool_id_snapshot = {3: 98}                          # the empty tray's spool id is unknown (0)
     assert app._match_runout_chain({}) == {}
     assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=no_spoolman_filament_slot_1")
+
+
+# ── IN-1725: runout chain where BOTH trays read Empty at the finish ──
+
+_T0 = datetime.datetime(2026, 11, 30, 8, 0, 0)
+
+
+def _at(seconds):
+    return _T0 + datetime.timedelta(seconds=seconds)
+
+
+def _both_empty_app(segments, empty_age_s=None):
+    """Replay of print 69: slot 1 (spool 97, 480 g) ran out, slot 3 (spool 98, 1000 g) finished; both Empty."""
+    app = _chain_app(times={1: 28064.6, 3: 17963.3})
+    app._threemf_data = [{"index": 0, "used_g": 710.46, "color_hex": "008000", "material": "petg"}]
+    for slot in (1, 3):
+        entity = app._tray_entity_by_slot[slot]
+        app._state_map[entity] = "Empty"
+        if empty_age_s is not None:
+            app._state_map[f"{entity}::last_changed"] = (
+                _at(50000) - datetime.timedelta(seconds=empty_age_s)).replace(tzinfo=datetime.timezone.utc).isoformat()
+    app._now_utc = lambda: _at(50000).replace(tzinfo=datetime.timezone.utc)
+    fil = {"id": 9, "material": "PETG", "color_hex": "000000"}
+    app._spoolman_get_override = lambda path: (
+        {"id": 97, "remaining_weight": 480.0, "filament": fil} if path.endswith("/97")
+        else {"id": 98, "remaining_weight": 1000.0, "filament": fil}
+    )
+    app._build_end_snapshot = lambda: ({1: 480.0, 3: 1000.0}, {})      # print 69: only Spoolman's own weights
+    app._tray_active_times = {
+        slot: [{"start": _at(a), "end": None if b is None else _at(b)}] for slot, (a, b) in segments.items()
+    }
+    return app
+
+
+def _written(app):
+    return {c["spool_id"]: round(c["use_weight"], 2) for c in app._use_calls}
+
+
+def test_both_empty_chain_charges_depleted_remaining_and_finisher_the_rest():
+    app = _both_empty_app({1: (0, 28064), 3: (28064, 46028)})
+    app._do_finish("finish")
+    assert _written(app) == {97: 480.0, 98: 230.46}, app._use_calls
+    assert _has_log(app, "method=runout_chain_force")
+    assert not _has_log(app, "RUNOUT_CHAIN_SKIP")
+
+
+@pytest.mark.parametrize("segments", [
+    {1: (0, 30000), 3: (28000, 46028)},       # overlapping
+    {1: (0, None), 3: (28064, None)},         # both still open
+])
+def test_both_empty_chain_fails_closed_when_order_unclear(segments):
+    app = _both_empty_app(segments)
+    app._do_finish("finish")
+    assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=both_empty_order_unclear")
+    assert _written(app) == {}
+
+
+def test_one_empty_one_loaded_chain_is_unchanged():
+    app = _chain_app()
+    assert app._match_runout_chain({}) == {3: (441.19, "runout_chain_force")}
+
+
+def test_both_empty_finishing_tray_empty_just_now_is_charged_its_share_not_its_remaining():
+    app = _both_empty_app({1: (0, 28064), 3: (28064, 46028)}, empty_age_s=10.0)
+    app._do_finish("finish")
+    assert _written(app)[98] == 230.46
