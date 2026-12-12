@@ -657,3 +657,41 @@ def test_both_empty_finishing_tray_empty_just_now_is_charged_its_share_not_its_r
     app = _both_empty_app({1: (0, 28064), 3: (28064, 46028)}, empty_age_s=10.0)
     app._do_finish("finish")
     assert _written(app)[98] == 230.46
+
+
+# ── IN-1725 fix round 1: the decision is per finish; segment-order edge cases ──
+
+def test_both_empty_decision_does_not_leak_into_the_next_print():
+    app = _both_empty_app({1: (0, 28064), 3: (28064, 46028)})
+    app._do_finish("finish")
+    assert _written(app) == {97: 480.0, 98: 230.46}
+    assert not hasattr(app, "_runout_exact_depleted")
+    # Print 2, same instance: an ordinary runout split must be time-weighted as on main (1000 s of 4000 s),
+    # not charged slot 1's whole remaining as in print 1.
+    app._summarize_tray_times = lambda: {1: 1000.0, 3: 3000.0}
+    out = app._detect_runout_split({3: (100.0, "3mf")}, {})
+    assert out == {3: (75.0, "runout_split"), 1: (25.0, "runout_split_depleted")}
+
+
+def test_chain_that_skips_after_deciding_leaves_nothing_for_the_next_finish():
+    app = _both_empty_app({1: (0, 28064), 3: (28064, 46028)})
+    app._threemf_source_mtime = 0                              # stale_3mf, after the order was decided
+    app._print_start_time = 100000
+    matched, exact = app._runout_chain_decision({})
+    assert matched == {} and exact == frozenset()
+    assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=stale_3mf")
+    assert not hasattr(app, "_runout_exact_depleted")
+    out = app._detect_runout_split({3: (100.0, "3mf")}, {})
+    assert out[1] == (25.0, "runout_split_depleted") or out[1][0] != 480.0
+
+
+@pytest.mark.parametrize("segments", [
+    {1: None, 3: (28064, None)},               # slot 1 has no segment at all
+    {1: (0, 28064), 3: (28064, 28064)},        # finishing segment where end == start
+    {1: (5, 5), 3: (28064, None)},             # depleted segment where end == start
+])
+def test_both_empty_chain_fails_closed_on_missing_or_zero_length_segment(segments):
+    app = _both_empty_app({s: v for s, v in segments.items() if v})
+    app._do_finish("finish")
+    assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=both_empty_order_unclear")
+    assert _written(app) == {}

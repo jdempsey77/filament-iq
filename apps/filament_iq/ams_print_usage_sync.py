@@ -198,9 +198,6 @@ def weight_is_stale(changed_ts, task_seen_ts):
 
 
 class AmsPrintUsageSync(FilamentIQBase):
-    # IN-1725: slots whose depletion the chain matcher proved by segment order (charged their exact remaining).
-    _runout_exact_depleted = frozenset()
-
     def initialize(self):
         # Validate required config first
         self._validate_config(
@@ -453,7 +450,14 @@ class AmsPrintUsageSync(FilamentIQBase):
         return fil if isinstance(fil, dict) else {}
 
     def _match_runout_chain(self, spools_cache: dict) -> dict:
-        """IN-1405. {finishing_slot: (used_g, "runout_chain_force")} or {}.
+        """IN-1405. {finishing_slot: (used_g, "runout_chain_force")} or {}."""
+        return self._runout_chain_decision(spools_cache)[0]
+
+    def _runout_chain_decision(self, spools_cache: dict):
+        """IN-1405. (matched, exact_depleted) for this finish only; nothing is kept on the instance.
+
+        matched is {finishing_slot: (used_g, "runout_chain_force")} or {}. exact_depleted holds the slots whose
+        depletion was proved by segment order (IN-1725), to be charged their exact remaining.
 
         The slicer file names one filament and its colour matched no tray (sliced as one colour, printed with
         another), yet the print used exactly two bound trays: one reads Empty now (it ran out) and the other
@@ -464,14 +468,14 @@ class AmsPrintUsageSync(FilamentIQBase):
         """
         active = [f for f in self._threemf_data if (f.get("used_g") or 0) > 0]
         if len(active) != 1 or len(self._trays_used) != 2:
-            return {}
+            return {}, frozenset()
         fil = active[0]
 
         def skip(reason):
             self.log(f"RUNOUT_CHAIN_SKIP reason={reason} trays={sorted(self._trays_used)}", level="INFO")
-            return {}
+            return {}, frozenset()
 
-        self._runout_exact_depleted = frozenset()
+        exact_depleted = frozenset()
         empty, loaded = [], []
         for slot in sorted(self._trays_used):
             entity = self._tray_entity_by_slot.get(slot)
@@ -484,7 +488,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             if order is None:
                 return skip("both_empty_order_unclear")
             depleted_slot, finishing_slot = order
-            self._runout_exact_depleted = frozenset({depleted_slot})
+            exact_depleted = frozenset({depleted_slot})
         elif len(empty) == 1 and len(loaded) == 1:
             depleted_slot, finishing_slot = empty[0], loaded[0]
         else:
@@ -524,7 +528,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             f"method=runout_chain_force depleted_slot={depleted_slot}",
             level="INFO",
         )
-        return {finishing_slot: (used_g, "runout_chain_force")}
+        return {finishing_slot: (used_g, "runout_chain_force")}, exact_depleted
 
     def _runout_order_by_segments(self, slot_a: int, slot_b: int):
         """IN-1725. (depleted_slot, finishing_slot) from when the two trays were active, or None if unclear.
@@ -537,6 +541,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             segs = self._tray_active_times.get(slot) or []
             if not segs or not segs[-1].get("start"):
                 return None
+            end = segs[-1].get("end")
+            if end is not None and end <= segs[-1]["start"]:
+                return None  # a zero-length or inverted segment proves nothing
             last[slot] = segs[-1]
         for first, second in ((slot_a, slot_b), (slot_b, slot_a)):
             end = last[first].get("end")
@@ -548,6 +555,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self,
         threemf_matched_slots: dict,
         spools_cache: dict,
+        exact_depleted=frozenset(),
     ) -> dict:
         """Detect single-color multi-spool runout and redistribute 3MF consumption.
 
@@ -604,7 +612,7 @@ class AmsPrintUsageSync(FilamentIQBase):
 
         if (
             depleted_seconds > 0 and total_seconds > 0
-            and depleted_slot not in self._runout_exact_depleted
+            and depleted_slot not in exact_depleted
         ):
             depleted_share = round((depleted_seconds / total_seconds) * total_3mf_g, 2)
             finishing_share = round(total_3mf_g - depleted_share, 2)
@@ -2093,6 +2101,7 @@ class AmsPrintUsageSync(FilamentIQBase):
 
         # Build 3MF match dict — only on success
         threemf_matched_slots = {}
+        exact_depleted = frozenset()  # IN-1725: this finish only
         if (
             self._threemf_data
             and self.threemf_enabled
@@ -2205,12 +2214,12 @@ class AmsPrintUsageSync(FilamentIQBase):
             and status in self._SUCCESS_STATES
             and not threemf_matched_slots
         ):
-            threemf_matched_slots = self._match_runout_chain(spools_cache)
+            threemf_matched_slots, exact_depleted = self._runout_chain_decision(spools_cache)
 
         # Detect and handle single-color multi-spool runout
         if self._threemf_data and len(threemf_matched_slots) > 0:
             threemf_matched_slots = self._detect_runout_split(
-                threemf_matched_slots, spools_cache
+                threemf_matched_slots, spools_cache, exact_depleted
             )
 
         # Dedup guard
