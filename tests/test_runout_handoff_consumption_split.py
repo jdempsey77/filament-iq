@@ -302,9 +302,9 @@ def test_detect_runout_split_sees_full_slot_set(tmp_path):
     seen = {}
     _orig = app._detect_runout_split
 
-    def _spy(matched, cache):
+    def _spy(matched, cache, *a):
         seen["trays"] = set(app._trays_used)
-        return _orig(matched, cache)
+        return _orig(matched, cache, *a)
 
     app._detect_runout_split = _spy
     app._on_print_finish("finish")
