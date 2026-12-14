@@ -1,0 +1,1 @@
+The printer access code is read only from the app's `printer_access_code` arg (AppDaemon secrets); the HA helper fallback (`access_code_entity`) and the `input_text.bambu_printer_access_code` helper are removed, so the code can never sit in HA state (IN-1199, after IN-1197).

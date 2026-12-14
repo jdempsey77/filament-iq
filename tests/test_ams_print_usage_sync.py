@@ -162,9 +162,6 @@ class _TestableUsageSync(AmsPrintUsageSync):
         self._bambulab_cache_path = str(a.get("bambulab_cache_path", "")).strip().rstrip("/")
         self.printer_ip = str(a.get("printer_ip", "192.0.2.99"))
         self.printer_ftps_port = int(a.get("printer_ftps_port", 990))
-        self.access_code_entity = str(
-            a.get("access_code_entity", "input_text.bambu_printer_access_code")
-        )
         self.threemf_fetch_method = str(
             a.get("threemf_fetch_method", "native")
         ).strip().lower()
@@ -3090,28 +3087,38 @@ class TestOnActiveTrayChange:
 
 
 class TestGetAccessCode:
-    """_get_access_code reads from args or HA entity."""
+    """_get_access_code reads only the printer_access_code arg (AppDaemon
+    secrets), never an HA helper, so the code can't live in HA state."""
 
     def test_from_args(self):
         app = _TestableUsageSync(args={"printer_access_code": "12345678"})
         assert app._get_access_code() == "12345678"
 
-    def test_from_entity(self):
+    def test_helper_value_is_ignored(self):
         app = _TestableUsageSync(state_map={
             "input_text.bambu_printer_access_code": "87654321",
         })
-        assert app._get_access_code() == "87654321"
-
-    def test_unavailable_returns_none(self):
-        app = _TestableUsageSync(state_map={
-            "input_text.bambu_printer_access_code": "unavailable",
-        })
         assert app._get_access_code() is None
 
-    def test_empty_returns_none(self):
+    def test_custom_entity_arg_is_ignored(self):
+        app = _TestableUsageSync(
+            args={"access_code_entity": "input_text.some_code"},
+            state_map={"input_text.some_code": "87654321"},
+        )
+        assert app._get_access_code() is None
+
+    def test_never_reads_ha_state(self):
         app = _TestableUsageSync(state_map={
-            "input_text.bambu_printer_access_code": "",
+            "input_text.bambu_printer_access_code": "87654321",
         })
+        calls = []
+        real = app.get_state
+        app.get_state = lambda *a, **k: calls.append(a) or real(*a, **k)
+        app._get_access_code()
+        assert calls == []
+
+    def test_blank_arg_returns_none(self):
+        app = _TestableUsageSync(args={"printer_access_code": "  "})
         assert app._get_access_code() is None
 
 

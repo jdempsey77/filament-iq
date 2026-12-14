@@ -16,11 +16,6 @@ input_datetime:
 
 # Slot → Spoolman spool ID (1–6 or ID from placeholder). Updated by ams_ensure_slot_spools.
 input_text:
-  bambu_printer_access_code:
-    name: Bambu Printer Access Code
-    min: 0
-    max: 32
-    mode: password
   spoolman_base_url:
     name: Spoolman API base URL
     initial: "http://YOUR_SPOOLMAN_IP:7912"
