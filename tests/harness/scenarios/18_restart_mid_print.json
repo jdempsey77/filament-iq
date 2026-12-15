@@ -1,0 +1,31 @@
+{
+ "id": "18_restart_mid_print",
+ "title": "AppDaemon restarts mid-print",
+ "notes": "A two-colour print: spool 10 (RFID red, 80%) 40 g and spool 20 (non-RFID black, 700 g) 20 g by the slicer. 25 minutes in, AppDaemon restarts (down 30 s); every app is built again and rehydrates from data_dir and HA's helpers. Each spool is charged exactly its slicer grams, once: no double charge, no zero, no location change.",
+ "reconcile": true,
+ "slots": [
+  {"slot": 1, "spool_id": 10, "rfid": true, "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101, "remain": 80},
+  {"slot": 3, "spool_id": 20, "rfid": false, "material": "PLA", "color": "1A1A1A", "filament_id": "GFL99", "filament_db_id": 103, "spoolman_remaining_g": 700}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "70", "task": "fake_restart_mid", "active_slot": 1, "threemf": [{"used_g": 40.0, "used_m": 13.33, "color": "FF0000", "material": "PLA", "filament_id": "GFA00"}, {"used_g": 20.0, "used_m": 6.67, "color": "1A1A1A", "material": "PLA", "filament_id": "GFL99"}]},
+  {"t": 900, "event": "rfid", "slot": 1, "remain": 78},
+  {"t": 1200, "event": "active_slot", "slot": 3},
+  {"t": 1500, "event": "restart", "down_s": 30},
+  {"t": 1800, "event": "progress", "pct": 50},
+  {"t": 2400, "event": "active_slot", "slot": 1},
+  {"t": 3000, "event": "rfid", "slot": 1, "remain": 76},
+  {"t": 3590, "event": "progress", "pct": 100},
+  {"t": 3600, "event": "end", "status": "finish"}
+ ],
+ "expect": {
+  "charged": {"10": 40.0, "20": 20.0},
+  "per_print": {"70": {"10": 40.0, "20": 20.0}},
+  "remaining_g": {"10": 760.0, "20": 680.0},
+  "location": {"10": "AMS1_Slot1", "20": "AMS1_Slot3"},
+  "not_emptied": [10, 20],
+  "no_write": {"10": ["remaining", "location", "archived"], "20": ["remaining", "location", "archived"]},
+  "alerts": [],
+  "tolerance_g": 0.5
+ }
+}

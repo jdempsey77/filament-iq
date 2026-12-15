@@ -19,6 +19,8 @@ if _HARNESS not in sys.path:
 import fiq_harness  # noqa: E402
 
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
+_EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
+           "end", "restart", "tray", "remove"}
 
 
 def _load(path):
@@ -47,6 +49,17 @@ def test_scenario_files_are_valid():
         assert sc["timeline"] and sc["expect"], path
         if sc.get("xfail"):
             assert sc["xfail"]["reason"] and sc["xfail"]["in"].startswith("IN-"), path
+        assert isinstance(sc.get("reconcile", False), bool), path
+        for ev in sc["timeline"]:
+            assert ev["event"] in _EVENTS, f"{path}: unknown event {ev['event']!r}"
+        for sid, kinds in (sc["expect"].get("no_write") or {}).items():
+            assert kinds and set(kinds) <= set(fiq_harness.NO_WRITE_KINDS), f"{path}: no_write {sid}: {kinds}"
+    # IN-1804: the IN-1800 cases, each guarding the spool it must not harm with a "should NOT write" assertion
+    by_id = {os.path.basename(p)[:-5]: _load(p) for p in _SCENARIOS}
+    for sid in ("14_same_tag_gauge_rise", "15_idle_slot_removed_mid_print", "16_gauge_noise",
+                "17_wrong_zero_in_spoolman", "18_restart_mid_print"):
+        assert sid in by_id, sid
+        assert by_id[sid].get("reconcile") is True and by_id[sid]["expect"].get("no_write"), sid
 
 
 @pytest.mark.parametrize("path", _params())
@@ -92,3 +105,49 @@ def test_a_slot_without_filament_db_id_gets_the_same_id_every_run(tmp_path):
         assert out.returncode == 0, out.stderr
         ids.add(out.stdout.strip())
     assert len(ids) == 1, ids
+
+
+def test_no_write_assertion_catches_each_kind():
+    """IN-1804: a "should NOT write" assertion must fail on the write it forbids, and only on a real change."""
+    writes = [
+        {"kind": "use", "spool_id": 99, "grams": 340.0, "t": 1, "print": "p"},
+        {"kind": "use", "spool_id": 99, "grams": 0.0, "t": 2, "print": "p"},
+        {"kind": "patch", "spool_id": 99, "body": {"remaining_weight": 0}, "before": {"remaining_weight": 340.0},
+         "t": 3, "print": "p"},
+        {"kind": "patch", "spool_id": 99, "body": {"location": "Empty"}, "before": {"location": "AMS1_Slot1"},
+         "t": 4, "print": "p"},
+        {"kind": "patch", "spool_id": 99, "body": {"location": "AMS1_Slot1"}, "before": {"location": "AMS1_Slot1"},
+         "t": 5, "print": "p"},
+        {"kind": "patch", "spool_id": 99, "body": {"archived": True}, "before": {"archived": False}, "t": 6,
+         "print": "p"},
+        {"kind": "patch", "spool_id": 99, "body": {"used_weight": 1000}, "before": {"used_weight": 660.0},
+         "t": 7, "print": "p"},
+        {"kind": "patch", "spool_id": 7, "body": {"location": "Empty"}, "before": {"location": "Shelf"}, "t": 8,
+         "print": "p"},
+    ]
+    ts = lambda kinds: [w["t"] for w in fiq_harness.forbidden_writes(writes, 99, kinds)]  # noqa: E731
+    assert ts(["use"]) == [1]
+    assert ts(["remaining"]) == [3, 7]
+    assert ts(["location"]) == [4]
+    assert ts(["archived"]) == [6]
+    assert ts(["any"]) == [1, 3, 4, 6, 7]
+    with pytest.raises(ValueError):
+        fiq_harness.forbidden_writes(writes, 99, ["zero"])
+    sc = {"expect": {"no_write": {"99": ["location"]}, "location": {"99": "AMS1_Slot1"}}}
+    res = {"charged": {}, "per_print": {}, "methods": {}, "alerts": [], "writes": writes,
+           "spools": {99: {"remaining_g": 0.0, "location": "Empty", "archived": True}}}
+    bad = fiq_harness.check(sc, res)
+    assert any("location 'Empty' after" in b for b in bad), bad
+    assert any("forbidden write at t=4" in b and "'AMS1_Slot1' -> 'Empty'" in b for b in bad), bad
+
+
+def test_restart_rebuilds_the_apps_and_drops_the_old_listeners(tmp_path, monkeypatch):
+    """IN-1804: a `restart` event stops every app (listeners, timers) and starts new instances."""
+    sc = {"reconcile": True, "slots": [{"slot": 1, "spool_id": 10, "rfid": True, "remain": 50}],
+          "timeline": [{"t": 0, "event": "restart", "down_s": 10}], "expect": {}}
+    h = fiq_harness.Harness(sc, tmp_path)
+    h.run(monkeypatch)
+    assert h.restarts == 1 and len(h.apps) == 3 and h.reconcile in h.apps
+    owners = {id(x[0]) for x in h.ha.listeners} | {id(t[2]) for t in h.ha.timers}
+    assert owners <= {id(a) for a in h.apps}
+    assert sum("AMS RFID reconcile initialized" in m for _, n, _, m in h.all_logs()) == 2

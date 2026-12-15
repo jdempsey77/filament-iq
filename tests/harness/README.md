@@ -1,7 +1,7 @@
-# Consumption harness (IN-1494)
+# Consumption harness (IN-1494, IN-1804)
 
 Proves what Filament IQ charges Spoolman for a whole print, end to end, so every consumption fix is shown
-by a scenario and can't regress. Run it with the rest of the suite:
+by a scenario and can't regress, and proves what it must NOT write (IN-1804). Run it with the rest of the suite:
 
 ```bash
 python3 -m pytest tests/test_consumption_harness.py -v
@@ -10,22 +10,36 @@ python3 -m pytest tests/test_consumption_harness.py -v
 ## What runs, what is fake
 
 The REAL apps run: `filament_iq.ams_print_usage_sync` (from `initialize()` on, every listener, the 3MF cache
-read, the decision engine, the Spoolman writes, the deferred RFID reconcile) and `filament_iq.runout_tracker`.
-Only the edges are fake (`fiq_harness.py`):
+read, the decision engine, the Spoolman writes, the deferred RFID reconcile) and `filament_iq.runout_tracker`, and,
+in a scenario with `"reconcile": true`, `filament_iq.ams_rfid_reconcile` (slot binding, location moves, lot_nr) in
+the same fake HA, Spoolman and clock. Only the edges are fake (`fiq_harness.py`):
 
 | Fake | What it does |
 |---|---|
-| Home Assistant | States and attributes; `listen_state` callbacks fire in registration order (usage sync first, then the runout tracker); `run_in` timers on a controlled clock; `input_text` / `input_boolean` service calls land back in the state map; notifications are recorded. Template sensors from `ha-config/packages/filament_iq.yaml` are computed on read: `p1s_tray_N_fuel_gauge_remaining` (slots 1-6 only, as in the package) and `ams_slot_N_remaining_g`, plus `sensor.spoolman_spool_N`. |
-| Spoolman | `urllib.request.urlopen` is patched. `GET /spool`, `GET /spool/N`, `PUT /spool/N/use`, `PATCH /spool/N`. `remaining = initial - used`, no clamp at 0 (like Spoolman). Every write is recorded with the print it happened in. |
-| Clock | `time` and `datetime` inside the usage-sync module. No sleeps; a 3-hour print runs in milliseconds. |
+| Home Assistant | States and attributes; `listen_state` callbacks fire in registration order (usage sync, the runout tracker, then reconcile); `run_in` / `run_every` timers on a controlled clock; `input_text` / `input_boolean` service calls land back in the state map; notifications are recorded. Template sensors from `ha-config/packages/filament_iq.yaml` are computed on read: `p1s_tray_N_fuel_gauge_remaining` (slots 1-6 only, as in the package) and `ams_slot_N_remaining_g`, plus `sensor.spoolman_spool_N`. |
+| Spoolman | `urllib.request.urlopen` is patched. `GET /spool` (query ignored: every spool), `GET /spool/N`, `PUT /spool/N/use`, `PATCH /spool/N` (any field: remaining_weight, used_weight, location, lot_nr, archived, extra, ...), `PATCH /filament/N` (reconcile's colour sync). `remaining = initial - used`, no clamp at 0 (like Spoolman). Every write is recorded with the print it happened in, the app that made it, and, for a PATCH, each field's value before. |
+| Clock | `time` and `datetime` inside the usage-sync and reconcile modules, and AppDaemon's `self.datetime()`. No sleeps; a 3-hour print runs in milliseconds. |
 | 3MF | Written as `<cache>/1-<task>.slice_info.config` (mtime = the fake clock) and read by the app's own ha-bambulab cache path (`_try_cache_3mf` → `parse_slice_info_file`). |
 
 Slots: 1-4 AMS 2 Pro, 5-7 AMS HT, 8 external, as in the live `apps.yaml`. App config mirrors the live one:
 lifecycle phases 1-3 on, `min_consumption_g` 2, `max_consumption_g` 1000, reconcile on, no auto-archive (a
 spool that runs out is set to location `Empty`, which is what "marked for archive" means today).
 
-Not driven: `ams_rfid_reconcile` (slot binding). Each scenario binds its spools directly
-(`input_text.ams_slot_N_spool_id`).
+Reconcile (IN-1804) is **opt-in** per scenario (`"reconcile": true`). Its config mirrors the live block
+(`apps.yaml.example` plus the live values): startup delay 60 s, debounce 3 s, safety poll 600 s,
+`strict_mode_reregister` false, non-RFID support on, evidence log and last-mapping file inside `tmp_path`. A
+spool a scenario loads is already bound, as reconcile leaves it: Spoolman location = the slot's canonical location
+(`AMS1_Slot1` ... `AMS130_Slot1`, `External`), non-RFID lot_nr in reconcile's own lower-case `type|filament_id|hex`,
+the slot's `expected_spool_id` / `status` / `tray_signature` helpers set. The clock runs 90 s before the timeline (20 s
+without reconcile) so its startup pass runs first; on that bound state it writes nothing to Spoolman.
+
+Why opt-in: run with reconcile, 17 of the 18 older scenarios give identical results and reconcile writes nothing to
+Spoolman in any of them, but 06b (the ran-out tray keeps its tag) gets two more alerts ("RFID NEEDS_ACTION Slot 1",
+"Slot 1 blocked": the tag on the empty tray belongs to a spool now in Empty). Opt-in keeps every older scenario
+unchanged. New scenarios should set it.
+
+Not driven: `ams_rfid_guard`, `spoolman_dropdown_sync`, `filament_weight_tracker`. Without `"reconcile": true` a
+scenario binds its spools directly (`input_text.ams_slot_N_spool_id`) and nothing re-binds them.
 
 ## Scenario format (`scenarios/<id>.json`)
 
@@ -35,10 +49,13 @@ Plain JSON (no YAML dependency in CI). The `//` comments below are for explanati
 {
  "id": "01_rfid_single_colour",           // = file name
  "title": "...", "notes": "what happens and why the expected numbers are right",
+ "reconcile": true,                         // optional (default false): also run ams_rfid_reconcile
  "slots": [                                 // spools loaded before the first print
   {"slot": 1, "spool_id": 10, "rfid": true, "remain": 85,          // RFID: remain % (tray_weight 1000 default)
    "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101},
-  {"slot": 3, "spool_id": 20, "rfid": false, "spoolman_remaining_g": 700, "material": "PLA", "color": "1A1A1A"}
+  {"slot": 3, "spool_id": 20, "rfid": false, "spoolman_remaining_g": 700, "material": "PLA", "color": "1A1A1A"},
+  {"slot": 2, "spool_id": 99, "rfid": true, "remain": 42, "spoolman_remaining_g": 0}   // RFID with a Spoolman
+                                                                                        // value that disagrees
  ],
  "timeline": [                              // t = seconds from the start; events run in t order
   {"t": 0, "event": "print_start", "task": "fake_task", "label": "57", "active_slot": 1,
@@ -53,6 +70,9 @@ Plain JSON (no YAML dependency in CI). The `//` comments below are for explanati
   "emptied": [10], "not_emptied": [11],     // emptied = ~0 g and location Empty
   "methods": {"10": "rfid_delta"},          // a USAGE_PATCHED method the spool must have
   "alerts": ["spool depleted"],             // every alert sent must match one of these; each must be sent
+  "alerts_allowed": ["disagree"],           // may be sent, not required (an alert matching neither list fails)
+  "location": {"99": "AMS1_Slot1"},         // Spoolman location after everything
+  "no_write": {"99": ["use", "remaining", "location", "archived"]},   // "should NOT write" (below)
   "tolerance_g": 1.0
  },
  "xfail": {"reason": "what today's code gets wrong", "in": "IN-1493"}   // optional: strict xfail
@@ -64,8 +84,38 @@ Events: `print_start` (task name, gcode file, print weight, status prepare → r
 (`slot`, optional `to`: the tray reads Empty; by default it also drops its tag/uuid to zeros and its colour to
 `#00000000`, `keep_tag` / `keep_filament_info` keep them; the active tray reads none, then `to`),
 `offline` / `online` (print status and active tray unavailable, then back), `pause` / `resume`, `end`
-(`status`: finish, failed, cancelled, ...), `idle`. After the last event the clock runs `settle_s` (300) more
-seconds so the 60 s RFID reconcile fires.
+(`status`: finish, failed, cancelled, ...), `idle`. IN-1804 adds:
+- `remove` (`slot`): the spool is pulled out. The tray reads Empty with zero tag/uuid, no colour, type or name, as
+  ha-bambulab resolves a bare tray report; the active tray is not touched (unlike `runout`).
+- `tray` (`slot`, `attributes`, optional `state`): set any tray attributes directly (tag_uid, tray_uuid, empty, ...).
+- `restart` (optional `down_s`, default 30): AppDaemon restarts. Every app loses its listeners, timers and memory;
+  `down_s` seconds pass with no app running; then each app is built again and `initialize()` runs, rehydrating from
+  `data_dir` and HA's helpers. HA's states and Spoolman are untouched.
+
+After the last event the clock runs `settle_s` (300) more seconds so the 60 s RFID reconcile fires.
+
+## "Should NOT write" (`expect.no_write`, IN-1804)
+
+`no_write` maps a spool to the writes it must never receive, across the whole scenario (startup and settle
+included):
+
+| Kind | Fails on |
+|---|---|
+| `use` | a `PUT /use` of any non-zero grams |
+| `remaining` | a `PATCH` that changes `remaining_weight` or `used_weight` (a zeroing, a reset from the gauge) |
+| `location` | a `PATCH` that changes `location` (re-writing the same value is not a change) |
+| `archived` | a `PATCH` that archives it |
+| `lot_nr` | a `PATCH` that changes `lot_nr` |
+| `any` | any of these, or any other changing `PATCH` |
+
+A failure names the write, its time, print and app, e.g. `spool 99: forbidden write at t=204 (print 140, app
+ams_print_usage_sync): PATCH remaining_weight: 340.0 -> 420.0`. `location` checks the final value; `not_emptied`
+fails on location Empty or archived.
+
+**Rule (IN-1804): a Filament IQ PR that touches a destructive write needs a harness scenario with a noisy or
+placeholder input and a "should NOT write" assertion.** A destructive write is a zeroing, a large remaining change, a
+move to Empty, or an archive. The noisy or placeholder input is what could trigger it wrongly: a gauge jump on the
+same tag, an empty tray's zero tag/uuid, a wrong 0 in Spoolman, a restart. Scenarios 14-18 are the IN-1800 set.
 
 "Alerts" are pushes and bell entries. The routine end-of-print summary push (Print Complete / Failed /
 Cancelled) is not counted.
@@ -75,5 +125,6 @@ Cancelled) is not counted.
 When today's code gets a scenario wrong, the scenario keeps its correct expectation and carries an `xfail`
 block with the reason and an IN id. It runs as `xfail(strict=True)`: the fix that makes it pass fails the suite
 until the block is removed, so the fix PR proves itself. `pytest --runxfail` shows what each one gets today.
+The xfail scenarios are the open to-do list: 14, 15b, 16 and 17 (IN-1804) are Phase 2's write policy.
 
 Fake data only: placeholder serial, `192.0.2.x` URLs, made-up spool ids and task names.
