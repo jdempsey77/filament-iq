@@ -352,11 +352,6 @@ class AmsPrintUsageSync(FilamentIQBase):
         # 3MF parsing config
         self.printer_ip = str(self.args.get("printer_ip", ""))
         self.printer_ftps_port = int(self.args.get("printer_ftps_port", 990))
-        self.access_code_entity = str(
-            self.args.get(
-                "access_code_entity", "input_text.bambu_printer_access_code"
-            )
-        )
         self.threemf_enabled = (
             bool(self.args.get("threemf_enabled", True)) and THREEMF_AVAILABLE
         )
@@ -2833,16 +2828,10 @@ class AmsPrintUsageSync(FilamentIQBase):
         return filtered
 
     def _get_access_code(self):
+        # Only from the app's args (AppDaemon secrets). Never read an HA helper:
+        # a code kept in HA state is readable by every HA user (IN-1197).
         code = str(self.args.get("printer_access_code", "")).strip()
-        if code:
-            return code
-        try:
-            code = str(self.get_state(self.access_code_entity) or "").strip()
-            if code.lower() in ("unavailable", "unknown", "none", ""):
-                code = ""
-        except Exception:
-            code = ""
-        return code if code else None
+        return code or None
 
     def _cache_search_dirs(self) -> list:
         """Directories ha-bambulab writes print files to, in lookup order.

@@ -59,8 +59,7 @@ Entity ID pattern:
 | `max_consumption_g` | No | `300` | Reject writes above this threshold (grams) |
 | `printer_ip` | Yes | — | Bambu printer LAN IP address |
 | `printer_ftps_port` | No | `990` | FTPS port for 3MF fetch |
-| `access_code_entity` | No | `input_text.bambu_printer_access_code` | HA entity holding printer access code |
-| `printer_access_code` | No | — | Hard-coded access code (overrides entity if set) |
+| `printer_access_code` | For 3MF | — | Printer access code. Set it with `!secret` from AppDaemon's `secrets.yaml`; it is never read from an HA helper, because HA state is readable by every HA user |
 | `threemf_enabled` | No | `true` | Enable 3MF parsing (Tier 1 allocation) |
 
 ### ams_rfid_reconcile

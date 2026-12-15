@@ -87,7 +87,7 @@ ams_print_usage_sync:
   printer_model: "p1s"
   printer_ip: "YOUR_PRINTER_IP"
   printer_ftps_port: 990
-  access_code_entity: "input_text.bambu_printer_access_code"  # or filament_iq_printer_access_code
+  printer_access_code: !secret bambu_printer_access_code  # from AppDaemon secrets.yaml only; never an HA helper
   spoolman_sensor_prefix: "sensor.spoolman_spool_"  # default; for 3MF color/material fallback
   dry_run: false
   min_consumption_g: 2

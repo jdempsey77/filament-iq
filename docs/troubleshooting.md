@@ -37,7 +37,7 @@
 **Fix:**
 1. Verify `curl` is available: `docker exec homeassistant curl --version`
 2. Check `printer_ip` in `apps.yaml` matches your printer's LAN IP
-3. Verify access code via `access_code_entity` or `printer_access_code` config
+3. Verify the `printer_access_code` arg (`!secret` in AppDaemon's `secrets.yaml`) is set
 4. Check AppDaemon logs for lines starting with `3MF_FETCH:`
 
 ## Slot shows UNBOUND after spool change
