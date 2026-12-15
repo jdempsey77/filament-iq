@@ -262,6 +262,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._active_tray_entity = f"sensor.{prefix}_active_tray"
         self._print_status_entity = f"sensor.{prefix}_print_status"
         self._task_name_entity = f"sensor.{prefix}_task_name"
+        self._printer_start_time_entity = f"sensor.{prefix}_start_time"
         self._print_weight_entity = f"sensor.{prefix}_print_weight"
         self._print_progress_entity = f"sensor.{prefix}_print_progress"
         self._trays_used_entity = str(
@@ -2549,6 +2550,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             # IN-1698: the helpers can still hold the previous print's job (the apps were
             # blind when this print started). Then neither its key nor its start weights apply.
             helper_stale = self._helper_job_is_stale(helper_key, task_name)
+            if not helper_stale and self._helper_key_predates_print(helper_key):
+                # IN-1749: same file name, but the key was minted before this print started.
+                helper_stale = True
             # Try to recover from HA helper first
             if not helper_stale:
                 recovered = self._recover_start_snapshot_from_helper()
@@ -2671,6 +2675,34 @@ class AmsPrintUsageSync(FilamentIQBase):
         if task in ("", "unknown", "unavailable"):
             return False
         return not self._job_key_is_for_task(helper_key, task)
+
+    # Key epochs are taken by AppDaemon a moment after the printer's own start; allow for that and clock skew.
+    _KEY_START_TOLERANCE_S = 300
+
+    def _printer_start_epoch(self):
+        """The printer's reported start of the live print as epoch seconds; None when unreadable."""
+        try:
+            raw = str(self.get_state(self._printer_start_time_entity) or "").strip()
+            if not raw or raw in ("unknown", "unavailable", "none", "None"):
+                return None
+            dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return dt.timestamp()
+        except Exception:
+            return None
+
+    def _helper_key_predates_print(self, helper_key) -> bool:
+        """IN-1749: True when the key's epoch suffix is clearly earlier than the live print's
+        start, so a same-name key left from an earlier print is not reused. A key with no
+        epoch, or an unreadable printer start, proves nothing and is trusted as before."""
+        suffix = helper_key.rsplit("_", 1)[-1]
+        if not suffix.isdigit():
+            return False
+        start = self._printer_start_epoch()
+        if start is None:
+            return False
+        return int(suffix) < start - self._KEY_START_TOLERANCE_S
 
     def _recover_start_snapshot_from_helper(self) -> bool:
         """Load the start weights saved in the start-JSON helper at print start. True when loaded."""
