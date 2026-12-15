@@ -2550,7 +2550,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             # IN-1698: the helpers can still hold the previous print's job (the apps were
             # blind when this print started). Then neither its key nor its start weights apply.
             helper_stale = self._helper_job_is_stale(helper_key, task_name)
-            if not helper_stale and self._helper_key_predates_print(helper_key):
+            if not helper_stale and self._helper_key_predates_print(helper_key, task_name):
                 # IN-1749: same file name, but the key was minted before this print started.
                 helper_stale = True
             # Try to recover from HA helper first
@@ -2692,12 +2692,17 @@ class AmsPrintUsageSync(FilamentIQBase):
         except Exception:
             return None
 
-    def _helper_key_predates_print(self, helper_key) -> bool:
+    def _helper_key_predates_print(self, helper_key, task_name) -> bool:
         """IN-1749: True when the key's epoch suffix is clearly earlier than the live print's
-        start, so a same-name key left from an earlier print is not reused. A key with no
-        epoch, or an unreadable printer start, proves nothing and is trusted as before."""
-        suffix = helper_key.rsplit("_", 1)[-1]
-        if not suffix.isdigit():
+        start, so a same-name key left from an earlier print is not reused. Only a key minted by
+        _new_job_key counts: exactly '<task part>_<10 digits>'. The empty-helper fallback key
+        (task part alone, e.g. 'Bracket_Plate_1'), any other key, or an unreadable printer
+        start proves nothing and is trusted as before."""
+        prefix = task_name.replace(" ", "_") + "_"
+        if not helper_key.startswith(prefix):
+            return False
+        suffix = helper_key[len(prefix):]
+        if len(suffix) != 10 or not (suffix.isascii() and suffix.isdigit()):
             return False
         start = self._printer_start_epoch()
         if start is None:

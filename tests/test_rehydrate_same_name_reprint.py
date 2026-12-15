@@ -70,3 +70,34 @@ def test_different_name_still_gets_new_key(tmp_path):
     app._rehydrate_print_state()
     assert app._job_key.startswith("Hook_r2_Holder_")
     assert app._job_key != "bracket_r3_Plate_1_1700000000"
+
+
+def _fallback_key_case(tmp_path, task, epoch_in_name):
+    """Second restart: the helper holds the fallback key (task name alone, spaces as _)."""
+    key = task.replace(" ", "_")
+    app = _app(tmp_path, key, live_task=task)
+    app._state_map[_start_entity(app)] = "2026-12-15T00:44:00+00:00"  # real sensor shape: tz-aware UTC
+    app._seen_job_keys.pop(OLD_KEY, None)
+    recorder = SpoolmanRecorder()
+    app._spoolman_use = recorder.use
+    app._spoolman_patch = recorder.patch
+    app._rehydrate_print_state()
+    return app, key, recorder
+
+
+def test_fallback_key_of_digit_ending_task_is_kept_on_second_restart(tmp_path):
+    app, key, recorder = _fallback_key_case(tmp_path, "Bracket Plate 1", 1)
+    assert app._job_key == key == "Bracket_Plate_1"
+    assert app._start_snapshot == {1: 1000.0}          # from the helper, not rebuilt from 900 g
+    assert _helper_writes(app, app._job_key_entity) == []
+    _finish(app)
+    assert not _has_log(app, "DEDUP_SKIP")
+    recorder.assert_used(spool_id=10, weight=150.0)
+
+
+def test_fallback_key_of_task_named_with_epoch_like_token_is_kept(tmp_path):
+    app, key, recorder = _fallback_key_case(tmp_path, "Tag 1700000000", 1700000000)
+    assert app._job_key == key == "Tag_1700000000"
+    assert app._start_snapshot == {1: 1000.0}
+    _finish(app)
+    recorder.assert_used(spool_id=10, weight=150.0)
