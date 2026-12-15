@@ -1,5 +1,6 @@
-"""Filament IQ consumption harness (IN-1494): the REAL ams_print_usage_sync + runout_tracker apps driven through a
-scenario timeline, with only the edges fake (Home Assistant, Spoolman over urllib, the clock). See README.md here.
+"""Filament IQ consumption harness (IN-1494): the REAL ams_print_usage_sync + runout_tracker (+ ams_rfid_reconcile,
+IN-1804) apps driven through a scenario timeline, with only the edges fake (Home Assistant, Spoolman over urllib, the
+clock). See README.md here.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ if _APPS not in sys.path:
 
 from filament_iq import ams_print_usage_sync as _usage_mod  # noqa: E402
 from filament_iq import runout_tracker as _runout_mod  # noqa: E402
+from filament_iq import ams_rfid_reconcile as _reconcile_mod  # noqa: E402
 
 PREFIX = "p1s_your_printer_serial"
 SPOOLMAN_URL = "http://192.0.2.1:7912"
@@ -40,6 +42,9 @@ AMS_UNITS = [                    # as in the live apps.yaml: AMS 2 Pro 1-4, thre
     {"type": "external", "slots": [8]},
 ]
 SLOT_TO_AMS_TRAY = {1: (0, 0), 2: (0, 1), 3: (0, 2), 4: (0, 3), 5: (128, 0), 6: (129, 0), 7: (130, 0), 8: (255, 0)}
+# Spoolman location of a spool reconcile has bound to the slot (build_slot_mappings' canonical names)
+SLOT_LOCATION = {1: "AMS1_Slot1", 2: "AMS1_Slot2", 3: "AMS1_Slot3", 4: "AMS1_Slot4", 5: "AMS128_Slot1",
+                 6: "AMS129_Slot1", 7: "AMS130_Slot1", 8: "External"}
 NO_TAG = "0000000000000000"
 NO_UUID = "0" * 32
 ALERT_SERVICES = ("persistent_notification/create", "script/notify_jerry")
@@ -77,10 +82,22 @@ def _datetime_module(clock):
                                  timezone=_real_datetime.timezone, date=_real_datetime.date)
 
 
+class _FakeTime(types.ModuleType):
+    """The time module on the fake clock: time/monotonic/sleep are faked, everything else is the real module's."""
+
+    def __init__(self, clock):
+        super().__init__("time")
+        self.time = clock.time
+        self.monotonic = clock.time
+        self.sleep = lambda s: None
+
+    def __getattr__(self, name):
+        import time as _t
+        return getattr(_t, name)
+
+
 def _time_module(clock):
-    import time as _t
-    return types.SimpleNamespace(time=clock.time, monotonic=clock.time, sleep=lambda s: None,
-                                 strftime=_t.strftime, localtime=_t.localtime, gmtime=_t.gmtime)
+    return _FakeTime(clock)
 
 
 # ── Spoolman ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -101,16 +118,19 @@ class FakeSpoolman:
         self.spools = {}
         self.writes = []          # every PUT /use and PATCH: {print, kind, spool_id, body, t}
 
-    def add(self, spool_id, remaining_g, initial_g, filament, lot_nr):
+    def add(self, spool_id, remaining_g, initial_g, filament, lot_nr, location="AMS"):
         self.spools[spool_id] = {
             "id": spool_id,
             "initial_weight": float(initial_g),
             "used_weight": round(float(initial_g) - float(remaining_g), 2),
             "remaining_weight": float(remaining_g),
             "filament": dict(filament),
+            "filament_id": filament.get("id"),
             "lot_nr": lot_nr,
-            "location": "AMS",
+            "location": location,
             "archived": False,
+            "extra": {},
+            "comment": "",
         }
 
     def _set_remaining(self, spool, remaining):
@@ -129,6 +149,15 @@ class FakeSpoolman:
             return _Resp({"status": "healthy"})
         if method == "GET" and path_only == "/api/v1/spool":
             return _Resp([dict(s) for s in self.spools.values()])
+        mf = re.fullmatch(r"/api/v1/filament/(\d+)", path_only)
+        if mf and method == "PATCH":      # reconcile's colour sync on bind
+            fid = int(mf.group(1))
+            for s in self.spools.values():
+                if s["filament"].get("id") == fid:
+                    s["filament"].update(body)
+            self.writes.append({"print": self.h.current_print, "kind": "filament_patch", "filament_id": fid,
+                                "body": dict(body), "t": self.h.clock.now - EPOCH, "app": self.h.caller()})
+            return _Resp({"id": fid, **body})
         m = re.fullmatch(r"/api/v1/spool/(\d+)(/use)?", path_only)
         if not m:
             raise urllib.error.URLError(f"fake spoolman: no route {method} {path}")
@@ -141,16 +170,22 @@ class FakeSpoolman:
             use = float(body.get("use_weight", 0))
             self._set_remaining(spool, spool["remaining_weight"] - use)
             self.writes.append({"print": self.h.current_print, "kind": "use", "spool_id": spool["id"],
-                                "grams": use, "t": self.h.clock.now - EPOCH})
+                                "grams": use, "t": self.h.clock.now - EPOCH, "app": self.h.caller()})
             return _Resp(dict(spool))
         if method == "PATCH" and not m.group(2):
+            before = {k: spool.get(k) for k in body}
+            if "used_weight" in body:
+                before["remaining_weight"] = spool["remaining_weight"]
             if "remaining_weight" in body:
                 self._set_remaining(spool, body["remaining_weight"])
-            for k in ("location", "archived"):
-                if k in body:
-                    spool[k] = body[k]
+            elif "used_weight" in body:
+                self._set_remaining(spool, spool["initial_weight"] - float(body["used_weight"]))
+            for k, v in body.items():
+                if k not in ("remaining_weight", "used_weight"):
+                    spool[k] = v
             self.writes.append({"print": self.h.current_print, "kind": "patch", "spool_id": spool["id"],
-                                "body": dict(body), "t": self.h.clock.now - EPOCH})
+                                "body": dict(body), "before": before, "t": self.h.clock.now - EPOCH,
+                                "app": self.h.caller()})
             return _Resp(dict(spool))
         raise urllib.error.URLError(f"fake spoolman: no route {method} {path}")
 
@@ -271,14 +306,20 @@ class FakeHA:
                                 "t": self.clock.now - EPOCH})
 
     # timers --------------------------------------------------------------------------------------------
-    def run_in(self, app, callback, delay, kwargs):
+    def run_in(self, app, callback, delay, kwargs, every=None):
+        """A timer [due, seq, app, callback, kwargs, every]; `every` (seconds) makes it repeat (run_every)."""
         self._seq += 1
-        self.timers.append([self.clock.now + float(delay), self._seq, app, callback, kwargs])
+        self.timers.append([self.clock.now + float(delay), self._seq, app, callback, kwargs, every])
         return f"timer_{self._seq}"
 
     def cancel_timer(self, handle):
         seq = int(str(handle).split("_")[-1])
         self.timers = [t for t in self.timers if t[1] != seq]
+
+    def drop_app(self, app):
+        """AppDaemon stopping an app: its listeners and timers go away."""
+        self.listeners = [x for x in self.listeners if x[0] is not app]
+        self.timers = [t for t in self.timers if t[2] is not app]
 
     def advance_to(self, t_abs):
         """Run every timer due up to t_abs in due order (a timer may schedule more), then set the clock."""
@@ -288,6 +329,8 @@ class FakeHA:
                 break
             tmr = due[0]
             self.timers.remove(tmr)
+            if tmr[5]:
+                self.timers.append([tmr[0] + float(tmr[5]), tmr[1], tmr[2], tmr[3], tmr[4], tmr[5]])
             self.clock.now = max(self.clock.now, tmr[0])
             tmr[3](dict(tmr[4]))
         self.clock.now = max(self.clock.now, t_abs)
@@ -334,6 +377,18 @@ def _bind_app(cls):
         def run_in(self, callback, delay, **kw):
             return self._ha.run_in(self, callback, delay, kw)
 
+        def run_every(self, callback, start, interval, **kw):
+            if isinstance(start, _real_datetime.datetime):
+                first = max(0.0, (start - self.datetime()).total_seconds())
+            else:
+                first = float(interval)
+            return self._ha.run_in(self, callback, first, kw, every=float(interval))
+
+        def datetime(self, *a, **kw):
+            """AppDaemon's self.datetime(): naive, on the fake clock."""
+            return _real_datetime.datetime.fromtimestamp(self._ha.clock.now, _real_datetime.timezone.utc).replace(
+                tzinfo=None)
+
         def cancel_timer(self, handle, *a, **kw):
             self._ha.cancel_timer(handle)
 
@@ -365,6 +420,12 @@ class Harness:
         os.makedirs(self.cache_dir, exist_ok=True)
         self.data_dir = os.path.join(self.tmp, "data")
         os.makedirs(self.data_dir, exist_ok=True)
+        # IN-1804: also run the real ams_rfid_reconcile app (opt-in per scenario, see README)
+        self.reconcile_on = bool(scenario.get("reconcile", False))
+        self.reconcile = None
+        self.apps = []            # the running app instances
+        self._old_logs = []       # (app name, log lines) of instances stopped by a restart
+        self.restarts = 0
 
     # setup ---------------------------------------------------------------------------------------------
     def _seed_entities(self):
@@ -380,6 +441,18 @@ class Harness:
             ha.set(f"input_text.ams_slot_{slot}_spool_id", "0")
             ha.set(f"input_boolean.ams_slot_{slot}_ran_out", "off")
             ha.set(tray_entity(slot), "Empty", self._empty_tray_attrs())
+        if self.reconcile_on:
+            # the helpers ha-config/packages/filament_iq.yaml declares for reconcile (missing ones make it skip writes)
+            ha.set("input_boolean.filament_iq_print_active", "off")
+            ha.set("input_boolean.filament_iq_nonrfid_enabled", "on")
+            ha.set("input_boolean.filament_iq_startup_suppress_swap", "off")
+            ha.set("input_text.filament_iq_last_printer_serial", "your_printer_serial")
+            ha.set("input_text.filament_iq_reconciler_status", "")
+            ha.set("input_button.filament_iq_reconcile_now", "unknown")
+            for slot in ALL_SLOTS:
+                for h in ("expected_spool_id", "expected_color_hex", "status", "unbound_reason", "tray_signature",
+                          "rfid_pending_until", "presentation_state"):
+                    ha.set(f"input_text.ams_slot_{slot}_{h}", "0" if h == "expected_spool_id" else "")
         for s in self.sc.get("slots", []):
             self._load_slot(s)
 
@@ -404,11 +477,15 @@ class Harness:
         else:
             remaining = float(s["spoolman_remaining_g"])
             lot_nr = f"{material}|{filament_id}|{color}"
+            if self.reconcile_on:      # reconcile's own lot_nr format (_build_lot_sig): lower case
+                lot_nr = lot_nr.lower()
         filament = {"id": int(s.get("filament_db_id", 1000 + zlib.crc32(f"{material}|{color}".encode()) % 1000)),
                     "name": s.get("name", f"Fake {material} {color}"), "material": material,
                     "color_hex": color, "vendor": {"name": "Fake"}}
         if spool_id not in self.spoolman.spools:
-            self.spoolman.add(spool_id, remaining, initial, filament, lot_nr)
+            # With reconcile on, a loaded spool is already bound: Spoolman location = the slot's canonical location
+            self.spoolman.add(spool_id, remaining, initial, filament, lot_nr,
+                              location=SLOT_LOCATION[slot] if self.reconcile_on else "AMS")
         attrs = {"empty": False, "active": False, "type": material, "color": f"#{color}FF",
                  "name": filament["name"], "filament_id": filament_id, "remain_enabled": True}
         if rfid:
@@ -418,6 +495,12 @@ class Harness:
             attrs.update({"tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1, "tray_weight": 0})
         self.ha.set(tray_entity(slot), filament["name"], attrs, replace_attributes=True)
         self.ha.set(f"input_text.ams_slot_{slot}_spool_id", str(spool_id))
+        if self.reconcile_on:          # the helpers as reconcile leaves a bound slot
+            self.ha.set(f"input_text.ams_slot_{slot}_expected_spool_id", str(spool_id))
+            self.ha.set(f"input_text.ams_slot_{slot}_status", "OK" if rfid else "NON_RFID_REGISTERED")
+            self.ha.set(f"input_text.ams_slot_{slot}_unbound_reason", "")
+            if rfid:
+                self.ha.set(f"input_text.ams_slot_{slot}_tray_signature", attrs["tray_uuid"].upper())
 
     def _start_apps(self):
         args = {
@@ -436,6 +519,55 @@ class Harness:
                  "data_dir": self.data_dir, "ams_units": AMS_UNITS, "startup_delay_seconds": 15}
         self.runout = _bind_app(_runout_mod.RunoutTracker)(self.ha, "ams_runout_tracker", rargs)
         self.runout.initialize()
+        self.apps = [self.usage, self.runout]
+        if self.reconcile_on:
+            # Mirrors the live ams_rfid_reconcile block (apps.yaml.example + the live values: debounce 3 s, safety
+            # poll 600 s, strict_mode_reregister false, evidence log on), with every file path inside tmp_path.
+            cargs = {
+                "module": "filament_iq.ams_rfid_reconcile", "class": "AmsRfidReconcile", "enabled": True,
+                "spoolman_url": SPOOLMAN_URL, "printer_serial": "YOUR_PRINTER_SERIAL", "printer_model": "p1s",
+                "ams_units": AMS_UNITS, "startup_delay_seconds": 60, "startup_wait_helpers_seconds": 420,
+                "startup_probe_helper_entity": "input_text.ams_slot_1_spool_id", "debounce_seconds": 3,
+                "safety_poll_seconds": 600, "strict_mode_reregister": False,
+                "evidence_log_path": os.path.join(self.tmp, "ams_rfid_reconcile_evidence.log"),
+                "debug_logs": False, "color_distance_threshold": 90,
+                "reconcile_button_entity": "input_button.filament_iq_reconcile_now",
+                "nonrfid_enabled_entity": "input_boolean.filament_iq_nonrfid_enabled",
+                "last_mapping_json_path": os.path.join(self.tmp, "filament_iq", "filament_iq_last_mapping.json"),
+                "startup_suppress_swap_entity": "input_boolean.filament_iq_startup_suppress_swap",
+                "data_dir": self.data_dir, "notify_service": "mobile_app_YOUR_DEVICE",
+            }
+            cargs.update(self.sc.get("reconcile_args", {}))
+            self.reconcile = _bind_app(_reconcile_mod.AmsRfidReconcile)(self.ha, "ams_rfid_reconcile", cargs)
+            self.reconcile.initialize()
+            self.apps.append(self.reconcile)
+
+    def _stop_apps(self):
+        """AppDaemon going down: every app loses its listeners, timers and in-memory state. HA's states (helpers,
+        sensors), Spoolman and the files in data_dir stay."""
+        for app in self.apps:
+            self.ha.drop_app(app)
+            self._old_logs.append((app.name, list(app.logs)))
+            self._close_evidence(app)
+        self.apps = []
+
+    @staticmethod
+    def _close_evidence(app):
+        lg = getattr(app, "_evidence_logger", None)
+        if lg is not None:
+            for hd in list(lg.handlers):
+                hd.close()
+                lg.removeHandler(hd)
+
+    def caller(self):
+        """Name of the app whose code made the current Spoolman call ('' if none)."""
+        f = sys._getframe(1)
+        while f is not None:
+            obj = f.f_locals.get("self")
+            if obj is not None and obj in self.apps:
+                return obj.name
+            f = f.f_back
+        return ""
 
     # events --------------------------------------------------------------------------------------------
     def _set_active(self, slot):
@@ -513,6 +645,21 @@ class Harness:
         elif kind == "end":
             ha.set(st, ev["status"])
             self._set_active(None)
+        elif kind == "restart":
+            # IN-1804: AppDaemon restarts. `down_s` seconds pass with no app running (timers due then are lost),
+            # then every app is built again from its args and initialize() runs (rehydrate from data_dir + helpers).
+            self._stop_apps()
+            self.ha.advance_to(self.clock.now + float(ev.get("down_s", 30)))
+            self.restarts += 1
+            self._start_apps()
+        elif kind == "tray":
+            # IN-1804: set any tray attributes directly (remain, tag_uid, tray_uuid, empty, ...); `state` too.
+            attrs = dict(ev.get("attributes") or {})
+            ha.set(tray_entity(int(ev["slot"])), ev.get("state"), attrs)
+        elif kind == "remove":
+            # IN-1804: the spool is pulled out of the slot. The tray reads Empty with zero tag/uuid and no filament
+            # info (what a bare {"id": n} tray report resolves to in ha-bambulab); the active tray is not touched.
+            ha.set(tray_entity(int(ev["slot"])), "Empty", self._empty_tray_attrs(), replace_attributes=True)
         else:
             raise ValueError(f"unknown event {kind!r}")
 
@@ -521,12 +668,20 @@ class Harness:
         monkeypatch.setattr(urllib.request, "urlopen", self.spoolman.urlopen)
         monkeypatch.setattr(_usage_mod, "time", _time_module(self.clock))
         monkeypatch.setattr(_usage_mod, "datetime", _datetime_module(self.clock))
+        monkeypatch.setattr(_reconcile_mod, "time", _time_module(self.clock))
+        monkeypatch.setattr(_reconcile_mod, "datetime", _datetime_module(self.clock))
+        # gate follow-up on #169: reconcile also does `import time` inside functions (the RFID identity-stuck
+        # tracker, the pending-confirmation window); both call only time.time(). That import gets the real module,
+        # so its time() is put on the fake clock for the run (C code and names bound earlier are not affected).
+        import time as _real_time_mod
+        monkeypatch.setattr(_real_time_mod, "time", self.clock.time)
 
     def run(self, monkeypatch):
         self.patch_edges(monkeypatch)
         self._seed_entities()
         self._start_apps()
-        self.ha.advance_to(self.clock.now + 20)       # runout tracker startup_init, app settle
+        # runout tracker startup_init, app settle; with reconcile, also its startup pass (60 s delay + debounce)
+        self.ha.advance_to(self.clock.now + (90 if self.reconcile_on else 20))
         t0 = self.clock.now
         last = 0.0
         for ev in sorted(self.sc["timeline"], key=lambda e: float(e["t"])):
@@ -534,6 +689,8 @@ class Harness:
             self._event(ev)
             last = float(ev["t"])
         self.ha.advance_to(t0 + last + float(self.sc.get("settle_s", 300)))   # deferred RFID reconcile (60 s)
+        for app in self.apps:
+            self._close_evidence(app)
         return self.result()
 
     # result --------------------------------------------------------------------------------------------
@@ -546,7 +703,8 @@ class Harness:
             pp = per_print.setdefault(w["print"], {})
             pp[w["spool_id"]] = round(pp.get(w["spool_id"], 0.0) + w["grams"], 2)
         methods = {}
-        for _, _, msg in self.usage.logs:
+        usage_logs = [ln for name, logs in self._old_logs if name == self.usage.name for ln in logs] + self.usage.logs
+        for _, _, msg in usage_logs:
             m = re.search(r"USAGE_PATCHED slot=\d+ spool_id=(\d+) consumption_g=\S+ method=(\S+)", msg)
             if m:
                 methods.setdefault(int(m.group(1)), []).append(m.group(2))
@@ -555,8 +713,61 @@ class Harness:
         return {"charged": charged, "per_print": per_print, "methods": methods, "spools": spools,
                 "alerts": list(self.ha.alerts), "writes": list(self.spoolman.writes)}
 
+    def all_logs(self):
+        """(t, app name, level, message) for every app instance, including those stopped by a restart, in t order."""
+        rows = [(t, name, lvl, msg) for name, logs in self._old_logs for t, lvl, msg in logs]
+        rows += [(t, app.name, lvl, msg) for app in self.apps for t, lvl, msg in app.logs]
+        return sorted(rows, key=lambda r: r[0])
+
     def log_text(self):
-        return "\n".join(f"{t:8.1f} {lvl:7} {msg}" for t, lvl, msg in self.usage.logs + self.runout.logs)
+        short = {"ams_print_usage_sync": "usage", "ams_runout_tracker": "runout", "ams_rfid_reconcile": "recon"}
+        return "\n".join(f"{t:8.1f} {short.get(n, n):6} {lvl:7} {msg}" for t, n, lvl, msg in self.all_logs()
+                         if not (lvl == "DEBUG" and n == "ams_rfid_reconcile"))
+
+
+NO_WRITE_KINDS = ("use", "remaining", "location", "archived", "lot_nr", "any")
+
+
+def forbidden_writes(writes, spool_id, kinds):
+    """IN-1804 "should NOT write": the writes to spool_id that `kinds` forbid.
+    use = a PUT /use of any non-zero grams; remaining = a PATCH that changes remaining_weight or used_weight;
+    location = a PATCH that changes location (re-writing the same value is not a change); archived = a PATCH that
+    archives it; lot_nr = a PATCH that changes lot_nr; any = any of these or any other changing PATCH."""
+    kinds = set(kinds)
+    unknown = kinds - set(NO_WRITE_KINDS)
+    if unknown:
+        raise ValueError(f"no_write: unknown kind(s) {sorted(unknown)}; use {NO_WRITE_KINDS}")
+    out = []
+    for w in writes:
+        if w.get("spool_id") != spool_id:
+            continue
+        if w["kind"] == "use":
+            if abs(float(w["grams"])) > 1e-6 and kinds & {"use", "any"}:
+                out.append(w)
+            continue
+        body, before = w.get("body") or {}, w.get("before") or {}
+        changed = {k for k in body if body[k] != before.get(k)}
+        hit = False
+        if kinds & {"remaining", "any"} and changed & {"remaining_weight", "used_weight"}:
+            hit = True
+        if kinds & {"location", "any"} and "location" in changed:
+            hit = True
+        if kinds & {"archived", "any"} and body.get("archived") and "archived" in changed:
+            hit = True
+        if kinds & {"lot_nr", "any"} and "lot_nr" in changed:
+            hit = True
+        if "any" in kinds and changed:
+            hit = True
+        if hit:
+            out.append(w)
+    return out
+
+
+def describe_write(w):
+    if w["kind"] == "use":
+        return f"PUT /use {w['grams']:.2f} g"
+    before = w.get("before") or {}
+    return "PATCH " + ", ".join(f"{k}: {before.get(k)!r} -> {v!r}" for k, v in (w.get("body") or {}).items())
 
 
 def check(scenario, res):
@@ -595,9 +806,18 @@ def check(scenario, res):
         got = res["methods"].get(int(sid), [])
         if want not in got:
             bad.append(f"spool {sid}: method {got or 'none'}, expected {want}")
+    for sid, want in (exp.get("location") or {}).items():
+        got = res["spools"][int(sid)]["location"]
+        if got != want:
+            bad.append(f"spool {sid}: location {got!r} after, expected {want!r}")
+    for sid, kinds in (exp.get("no_write") or {}).items():
+        for w in forbidden_writes(res["writes"], int(sid), kinds):
+            bad.append(f"spool {sid}: forbidden write at t={w['t']:.0f} (print {w['print']}, app {w.get('app') or '?'}):"
+                       f" {describe_write(w)}")
     allowed = [a.lower() for a in exp.get("alerts", [])]
+    optional = [a.lower() for a in exp.get("alerts_allowed", [])]    # may be sent, not required
     for a in res["alerts"]:
-        if not any(x in (a["title"] + " " + a["message"]).lower() for x in allowed):
+        if not any(x in (a["title"] + " " + a["message"]).lower() for x in allowed + optional):
             bad.append(f"unexpected alert at t={a['t']:.0f}: {a['service']} {a['title']!r}")
     for want in allowed:
         if not any(want in (a["title"] + " " + a["message"]).lower() for a in res["alerts"]):

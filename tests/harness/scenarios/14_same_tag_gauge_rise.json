@@ -1,0 +1,25 @@
+{
+ "id": "14_same_tag_gauge_rise",
+ "title": "Stopped 54 s print, the gauge rises on the same tag (IN-1800 09:05)",
+ "notes": "Spool 99 (RFID) reads 34% = 340 g, as in Spoolman. A print on slot 1 is stopped after 54 s at 0% progress; meanwhile the AMS re-estimates the same tag/tray_uuid to 42% = 420 g. Same uuid at start and finish = same spool, so no swap. Usage is the slicer grams x progress = 0 g, and the gauge never charges or reseeds an existing spool on its own: nothing is written to 99. Today's code (before filament-iq#168) charged all 340 g as a negative-delta swap and zeroed it.",
+ "reconcile": true,
+ "slots": [
+  {"slot": 1, "spool_id": 99, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 34}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "140", "task": "fake_stopped_early", "active_slot": 1, "threemf": [{"used_g": 11.07, "used_m": 3.69, "color": "FFFFFF", "material": "PLA", "filament_id": "GFA01"}]},
+  {"t": 30, "event": "rfid", "slot": 1, "remain": 42},
+  {"t": 54, "event": "end", "status": "failed"},
+  {"t": 120, "event": "idle"}
+ ],
+ "expect": {
+  "charged": {},
+  "remaining_g": {"99": 340.0},
+  "location": {"99": "AMS1_Slot1"},
+  "not_emptied": [99],
+  "no_write": {"99": ["use", "remaining", "location", "archived"]},
+  "alerts": [],
+  "tolerance_g": 0.5
+ },
+ "xfail": {"reason": "#168 holds (SPOOL_SWAP_IGNORED reason=same_tray_uuid, 0 g charged), but 60 s after the print the deferred RFID-wins weight reconcile (_reconcile_rfid_weight_slot in ams_print_usage_sync.py) PATCHes remaining_weight 340 -> 420 g from the one risen gauge reading: 'RFID_WEIGHT_RECONCILED slot=1 spool_id=99 rfid=420.0g spoolman_was=340.0g'", "in": "IN-1804"}
+}

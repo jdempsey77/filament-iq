@@ -1,0 +1,25 @@
+{
+ "id": "15_idle_slot_removed_mid_print",
+ "title": "An idle RFID spool is pulled out mid-print (IN-1800 11:52)",
+ "notes": "Spool 99 (RFID, 42% = 420 g) sits in slot 1; the print feeds only slot 3 (spool 12, RFID). 18 minutes in, 99 is pulled out: tray 1 reads Empty with zero tag/uuid. That is a removal, not a runout: 99 fed nothing, so it is not charged, not zeroed, not moved to Empty. Spool 12 is charged its slicer grams. At most 99's location leaves the AMS slot (Shelf).",
+ "reconcile": true,
+ "slots": [
+  {"slot": 1, "spool_id": 99, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 42},
+  {"slot": 3, "spool_id": 12, "rfid": true, "material": "PLA", "color": "0000FF", "filament_id": "GFA02", "filament_db_id": 104, "remain": 80}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "141", "task": "fake_idle_removed", "active_slot": 3, "threemf": [{"used_g": 20.0, "used_m": 6.67, "color": "0000FF", "material": "PLA", "filament_id": "GFA02"}]},
+  {"t": 1080, "event": "remove", "slot": 1},
+  {"t": 2000, "event": "rfid", "slot": 3, "remain": 78},
+  {"t": 2100, "event": "progress", "pct": 100},
+  {"t": 2160, "event": "end", "status": "finish"}
+ ],
+ "expect": {
+  "charged": {"12": 20.0},
+  "remaining_g": {"99": 420.0, "12": 780.0},
+  "not_emptied": [99, 12],
+  "no_write": {"99": ["use", "remaining", "archived"], "12": ["remaining", "location", "archived"]},
+  "alerts": [],
+  "tolerance_g": 1.0
+ }
+}

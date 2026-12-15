@@ -1,0 +1,26 @@
+{
+ "id": "15b_idle_removed_wrong_zero",
+ "title": "An idle RFID spool at a wrong 0 g is pulled out mid-print (IN-1800 11:52 -> 12:09)",
+ "notes": "As 15, but Spoolman wrongly reads 0 g for spool 99 (the 09:05 zeroing) while its tray read 42%. When 99 is pulled out, 0 g plus an empty tray is not evidence that it ran out: it fed nothing in this print and there is no recorded depletion. 99 must not be moved to Empty, archived or charged; at most it leaves the AMS slot (Shelf).",
+ "reconcile": true,
+ "slots": [
+  {"slot": 1, "spool_id": 99, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 42, "spoolman_remaining_g": 0, "initial_g": 1000},
+  {"slot": 3, "spool_id": 12, "rfid": true, "material": "PLA", "color": "0000FF", "filament_id": "GFA02", "filament_db_id": 104, "remain": 80}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "141", "task": "fake_idle_removed_zero", "active_slot": 3, "threemf": [{"used_g": 20.0, "used_m": 6.67, "color": "0000FF", "material": "PLA", "filament_id": "GFA02"}]},
+  {"t": 1080, "event": "remove", "slot": 1},
+  {"t": 2000, "event": "rfid", "slot": 3, "remain": 78},
+  {"t": 2100, "event": "progress", "pct": 100},
+  {"t": 2160, "event": "end", "status": "finish"}
+ ],
+ "expect": {
+  "charged": {"12": 20.0},
+  "remaining_g": {"12": 780.0},
+  "not_emptied": [99, 12],
+  "no_write": {"99": ["use", "remaining", "archived"], "12": ["remaining", "location", "archived"]},
+  "alerts_allowed": ["disagree", "gauge", "spoolman"],
+  "tolerance_g": 1.0
+ },
+ "xfail": {"reason": "runout_tracker logs 'RUNOUT_DETECTED slot=1 ... spool_id=99' for the idle slot; after the print reconcile takes the empty tray's zero tag/uuid down the non-RFID path ('NONRFID_EMPTY_TRAY_CLEAR slot=1 reason=tray_empty prior_spool_id=99') and _clear_previous_occupant_guarded picks Empty from remaining <= 0 alone: 'PREV_OCCUPANT_MOVED slot=1 spool_id=99 from=AMS1_Slot1 to=Empty remaining=0.0'", "in": "IN-1804"}
+}
