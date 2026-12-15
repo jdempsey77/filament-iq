@@ -2245,12 +2245,17 @@ class AmsPrintUsageSync(FilamentIQBase):
             # RFID at start OR now: a tagged spool swapped for an untagged one mid-print still counts
             # (gate follow-up on #130); start-time tags aren't persisted, so a restart falls back to now.
             had_gauge = slot in self._start_rfid_slots or self._is_rfid_slot(slot)
-            delta_swapped = raw_delta < -50.0 and had_gauge
+            # IN-1800: the same tray uuid at start and finish IS the same spool. A gauge that rose on it is the AMS
+            # re-estimating (12-15: 340 -> 420 g on one tag, and this branch charged spool 99 the whole 340 g).
+            # The negative-delta fallback is only for when a uuid is missing at one end (e.g. after a restart).
+            same_tag = bool(start_uuid and end_uuid and start_uuid == end_uuid)
+            delta_swapped = raw_delta < -50.0 and had_gauge and not same_tag
             if raw_delta < -50.0 and not delta_swapped and not uuid_swapped:
+                why = ("same_tray_uuid — the AMS re-estimated the same spool"
+                       if same_tag else "non_rfid_reading_rose — a Spoolman correction or refill")
                 self.log(
-                    f"SPOOL_SWAP_IGNORED slot={slot} reason=non_rfid_reading_rose "
-                    f"start_g={start_g} end_g={end_g} raw_delta={raw_delta:.1f} "
-                    f"— a Spoolman correction or refill, not a swap; no swap charge",
+                    f"SPOOL_SWAP_IGNORED slot={slot} reason={why}, not a swap; no swap charge "
+                    f"start_g={start_g} end_g={end_g} raw_delta={raw_delta:.1f}",
                     level="WARNING",
                 )
 

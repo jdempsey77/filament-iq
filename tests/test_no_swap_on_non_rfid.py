@@ -65,3 +65,40 @@ def test_start_snapshot_records_rfid_slots():
     app._start_rfid_slots = set()
     app._build_start_snapshot()
     assert 2 in app._start_rfid_slots
+
+
+# IN-1800 (12-15): a 54 s stopped print on an RFID spool. The AMS re-estimated its gauge UP (340 -> 420 g) on the SAME
+# tag, and the negative-delta fallback charged the whole 340 g as a swap: the spool went to 0 g while it held ~330 g.
+# A tray uuid that is present and equal at start and finish is the same spool: a rising gauge there is no swap.
+SAME_TAG = "0A1B2C3D4E5F60718293A4B5C6D7E8F9"     # invented
+OTHER_TAG = "F9E8D7C6B5A4938271605F4E3D2C1B0A"    # invented
+
+
+def _with_uuids(app, start, end):
+    app._start_tray_uuid = {2: start} if start else {}
+    if end:
+        app._state_map[f"{app._tray_entity_by_slot[2]}::tray_uuid"] = end
+    return app
+
+
+def test_same_tag_at_start_and_finish_rising_gauge_is_not_a_swap():
+    app = _with_uuids(_app(rfid=True), SAME_TAG, SAME_TAG)
+    app._start_snapshot = {2: 340.0}
+    app._state_map["sensor.p1s_tray_2_fuel_gauge_remaining"] = "420.0"
+    app._do_finish("failed")
+    assert not _logs(app, "SPOOL_SWAP_DETECTED")
+    assert _logs(app, "SPOOL_SWAP_IGNORED")
+    assert not [c for c in app._use_calls if c["spool_id"] == 119 and c["use_weight"] >= 290]
+
+
+def test_different_tag_at_finish_is_still_a_swap():
+    app = _with_uuids(_app(rfid=True), SAME_TAG, OTHER_TAG)
+    app._do_finish("finish")
+    assert [m for m in _logs(app, "SPOOL_SWAP_DETECTED") if "signal=tray_uuid_mismatch" in m]
+
+
+def test_rfid_rise_with_a_uuid_missing_at_one_end_is_still_a_swap():
+    # a restart loses the start uuid: the negative-delta fallback is all there is
+    app = _with_uuids(_app(rfid=True), "", SAME_TAG)
+    app._do_finish("finish")
+    assert [m for m in _logs(app, "SPOOL_SWAP_DETECTED") if "signal=negative_delta" in m]
