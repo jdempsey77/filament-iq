@@ -86,6 +86,7 @@ class _TestableUsageSync(AmsPrintUsageSync):
         self._active_tray_entity = f"sensor.{prefix}_active_tray"
         self._print_status_entity = f"sensor.{prefix}_print_status"
         self._task_name_entity = f"sensor.{prefix}_task_name"
+        self._printer_start_time_entity = f"sensor.{prefix}_start_time"
         self._print_weight_entity = f"sensor.{prefix}_print_weight"
         self._trays_used_entity = str(
             a.get("trays_used_entity", "input_text.filament_iq_trays_used_this_print")
