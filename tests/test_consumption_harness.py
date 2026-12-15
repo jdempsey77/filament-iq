@@ -151,3 +151,17 @@ def test_restart_rebuilds_the_apps_and_drops_the_old_listeners(tmp_path, monkeyp
     owners = {id(x[0]) for x in h.ha.listeners} | {id(t[2]) for t in h.ha.timers}
     assert owners <= {id(a) for a in h.apps}
     assert sum("AMS RFID reconcile initialized" in m for _, n, _, m in h.all_logs()) == 2
+
+
+def test_function_local_time_import_uses_the_fake_clock(tmp_path, monkeypatch):
+    """Gate follow-up on #169: reconcile imports time inside functions (ams_rfid_reconcile identity-stuck tracker,
+    pending confirmation); that import reads sys.modules, so it must see the fake clock, not wall time."""
+    sc = {"reconcile": True, "slots": [{"slot": 1, "spool_id": 10, "rfid": True, "remain": 50}],
+          "timeline": [{"t": 0, "event": "rfid", "slot": 1, "remain": 49}], "expect": {}}
+    h = fiq_harness.Harness(sc, tmp_path)
+    h.run(monkeypatch)
+    import time as local_time  # what `import time` inside an app function gets while the harness is patched
+    assert local_time.time() == h.clock.now
+    assert local_time.strftime("%Y", local_time.gmtime(0)) == "1970"  # the rest of the module is the real one
+    for entry in (getattr(h.reconcile, "_rfid_identity_tracker", None) or {}).values():
+        assert fiq_harness.EPOCH <= entry["change_ts"] <= h.clock.now, entry

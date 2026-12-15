@@ -18,7 +18,7 @@ the same fake HA, Spoolman and clock. Only the edges are fake (`fiq_harness.py`)
 |---|---|
 | Home Assistant | States and attributes; `listen_state` callbacks fire in registration order (usage sync, the runout tracker, then reconcile); `run_in` / `run_every` timers on a controlled clock; `input_text` / `input_boolean` service calls land back in the state map; notifications are recorded. Template sensors from `ha-config/packages/filament_iq.yaml` are computed on read: `p1s_tray_N_fuel_gauge_remaining` (slots 1-6 only, as in the package) and `ams_slot_N_remaining_g`, plus `sensor.spoolman_spool_N`. |
 | Spoolman | `urllib.request.urlopen` is patched. `GET /spool` (query ignored: every spool), `GET /spool/N`, `PUT /spool/N/use`, `PATCH /spool/N` (any field: remaining_weight, used_weight, location, lot_nr, archived, extra, ...), `PATCH /filament/N` (reconcile's colour sync). `remaining = initial - used`, no clamp at 0 (like Spoolman). Every write is recorded with the print it happened in, the app that made it, and, for a PATCH, each field's value before. |
-| Clock | `time` and `datetime` inside the usage-sync and reconcile modules, and AppDaemon's `self.datetime()`. No sleeps; a 3-hour print runs in milliseconds. |
+| Clock | `time` and `datetime` inside the usage-sync and reconcile modules, AppDaemon's `self.datetime()`, and `time.time()` itself for the run (reconcile also imports `time` inside two functions). No sleeps; a 3-hour print runs in milliseconds. |
 | 3MF | Written as `<cache>/1-<task>.slice_info.config` (mtime = the fake clock) and read by the app's own ha-bambulab cache path (`_try_cache_3mf` → `parse_slice_info_file`). |
 
 Slots: 1-4 AMS 2 Pro, 5-7 AMS HT, 8 external, as in the live `apps.yaml`. App config mirrors the live one:

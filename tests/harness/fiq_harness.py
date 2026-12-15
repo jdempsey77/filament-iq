@@ -82,10 +82,22 @@ def _datetime_module(clock):
                                  timezone=_real_datetime.timezone, date=_real_datetime.date)
 
 
+class _FakeTime(types.ModuleType):
+    """The time module on the fake clock: time/monotonic/sleep are faked, everything else is the real module's."""
+
+    def __init__(self, clock):
+        super().__init__("time")
+        self.time = clock.time
+        self.monotonic = clock.time
+        self.sleep = lambda s: None
+
+    def __getattr__(self, name):
+        import time as _t
+        return getattr(_t, name)
+
+
 def _time_module(clock):
-    import time as _t
-    return types.SimpleNamespace(time=clock.time, monotonic=clock.time, sleep=lambda s: None,
-                                 strftime=_t.strftime, localtime=_t.localtime, gmtime=_t.gmtime)
+    return _FakeTime(clock)
 
 
 # ── Spoolman ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -658,6 +670,11 @@ class Harness:
         monkeypatch.setattr(_usage_mod, "datetime", _datetime_module(self.clock))
         monkeypatch.setattr(_reconcile_mod, "time", _time_module(self.clock))
         monkeypatch.setattr(_reconcile_mod, "datetime", _datetime_module(self.clock))
+        # gate follow-up on #169: reconcile also does `import time` inside functions (the RFID identity-stuck
+        # tracker, the pending-confirmation window); both call only time.time(). That import gets the real module,
+        # so its time() is put on the fake clock for the run (C code and names bound earlier are not affected).
+        import time as _real_time_mod
+        monkeypatch.setattr(_real_time_mod, "time", self.clock.time)
 
     def run(self, monkeypatch):
         self.patch_edges(monkeypatch)
