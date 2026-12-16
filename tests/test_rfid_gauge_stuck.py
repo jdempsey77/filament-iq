@@ -200,9 +200,19 @@ def test_dry_run_clearing_a_mark_leaves_the_file_alone(tmp_path):
 # Jerry's "1A" keeps "new RFID spools are still seeded from the gauge". The post-print check was the only place that
 # did it, so it seeds exactly once: Spoolman shows nothing used (remaining = initial). After that it only compares.
 
+def _two_readings(app):
+    """IN-1805 2b-2: a seed needs two agreeing readings at least 10 minutes apart (tests/test_two_signal.py)."""
+    import datetime
+    t0 = datetime.datetime(2026, 12, 15, 22, 0, tzinfo=datetime.timezone.utc)
+    app._now_utc = lambda: t0
+    app._reconcile_rfid_weights()
+    app._now_utc = lambda: t0 + datetime.timedelta(minutes=10)
+    app._reconcile_rfid_weights()
+
+
 def test_a_never_charged_spool_is_seeded_from_the_gauge(tmp_path):
     app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
-    app._reconcile_rfid_weights()
+    _two_readings(app)
     assert [(c["spool_id"], c["data"]) for c in app._patch_calls] == [(10, {"remaining_weight": 600.0})]
     assert _has_log(app, "RFID_WEIGHT_SEEDED slot=4 spool_id=10 rfid=600.0g spoolman_was=1000.0g")
 
@@ -219,7 +229,7 @@ def test_a_charged_or_unknown_spool_is_never_seeded(tmp_path, used):
 def test_a_seed_in_dry_run_writes_nothing(tmp_path):
     app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
     app.dry_run = True
-    app._reconcile_rfid_weights()
+    _two_readings(app)
     assert app._patch_calls == []
     assert _has_log(app, "RFID_WEIGHT_SEED_DRYRUN slot=4 spool_id=10 rfid=600.0g")
 
@@ -227,7 +237,7 @@ def test_a_seed_in_dry_run_writes_nothing(tmp_path):
 def test_a_failed_seed_is_logged(tmp_path):
     app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
     app._spoolman_patch = lambda sid, data: None
-    app._reconcile_rfid_weights()
+    _two_readings(app)
     assert _has_log(app, "RFID_WEIGHT_SEED_FAILED slot=4 spool_id=10")
 
 
@@ -254,7 +264,7 @@ def test_a_gauge_above_the_new_spools_weight_never_seeds_upward(tmp_path):
 def test_after_the_seed_the_spool_is_only_compared(tmp_path):
     """Gate follow-up on #170: once seeded, Spoolman shows used above 0 and a later check writes nothing."""
     app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
-    app._reconcile_rfid_weights()
+    _two_readings(app)
     assert [c["data"] for c in app._patch_calls] == [{"remaining_weight": 600.0}]
     later = _full_app(tmp_path, spoolman=600.0, used=400.0, remain=52)   # what Spoolman shows after the seed
     later._reconcile_rfid_weights()
