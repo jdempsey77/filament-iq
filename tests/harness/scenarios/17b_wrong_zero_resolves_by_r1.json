@@ -1,0 +1,80 @@
+{
+ "id": "17b_wrong_zero_resolves_by_r1",
+ "title": "Spoolman's wrong 0 g is settled by the gauge proving itself (IN-1805 2b-3, R1)",
+ "notes": "Scenario 17, but the gauge moves one step during the print (42% -> 41%), then the printer sits idle for an hour. The print's grams are held as owed (Spoolman shows 0); the gauge's 10 g drop is within 20 g of the 11.07 g slicer figure, so it tracked the print. Every 10 min the idle gauge reads 410 g on the same tray uuid. After 3+ readings spanning 30+ min, R1: Spoolman is set to the gauge's 410 g, the owed grams are dropped (the gauge already holds them), and the record closes. No use write, no location or archive change, no alert.",
+ "reconcile": true,
+ "slots": [
+  {
+   "slot": 1,
+   "spool_id": 99,
+   "rfid": true,
+   "material": "PLA",
+   "color": "FFFFFF",
+   "filament_id": "GFA01",
+   "filament_db_id": 102,
+   "remain": 42,
+   "spoolman_remaining_g": 0,
+   "initial_g": 1000
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "print_start",
+   "label": "140b",
+   "task": "fake_wrong_zero",
+   "active_slot": 1,
+   "threemf": [
+    {
+     "used_g": 11.07,
+     "used_m": 3.69,
+     "color": "FFFFFF",
+     "material": "PLA",
+     "filament_id": "GFA01"
+    }
+   ]
+  },
+  {
+   "t": 600,
+   "event": "rfid",
+   "slot": 1,
+   "remain": 41
+  },
+  {
+   "t": 1200,
+   "event": "progress",
+   "pct": 100
+  },
+  {
+   "t": 1260,
+   "event": "end",
+   "status": "finish"
+  },
+  {
+   "t": 4500,
+   "event": "idle"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "owed": {},
+  "disagree": [],
+  "remaining_g": {
+   "99": 410.0
+  },
+  "location": {
+   "99": "AMS1_Slot1"
+  },
+  "not_emptied": [
+   99
+  ],
+  "no_write": {
+   "99": [
+    "use",
+    "location",
+    "archived"
+   ]
+  },
+  "tolerance_g": 0.5
+ }
+}
