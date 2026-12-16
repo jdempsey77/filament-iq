@@ -7,7 +7,8 @@ are charged or dropped then, so a grams figure is never lost and never makes Spo
 
 Record (JSON, `disagree.json` in the app's data_dir):
   {"<spool_id>": {"spool_id", "slot", "tray_uuid", "gauge_g", "spoolman_g", "reasons": [...],
-                  "owed": [{"job": job_key, "g": grams, "at": iso}], "since": iso, "updated": iso}}
+                  "owed": [{"job": job_key, "g": grams, "at": iso}], "since": iso, "updated": iso,
+                  "pushed": iso (only once the record's one push went out)}}
 
 Owed entries are keyed by the print's job key, so a retried finish adds a print's grams once, not twice.
 Pure: no Home Assistant, no Spoolman. The caller passes the clock and logs what it returns.
@@ -89,6 +90,15 @@ class DisagreeLedger:
         rec["updated"] = now_iso
         self._save()
         return rec, opened
+
+    def mark_pushed(self, spool_id, now_iso) -> bool:
+        """Record that the one push for this record went out. False when it already had (or there is no record)."""
+        rec = self.get(spool_id)
+        if rec is None or rec.get("pushed"):
+            return False
+        rec["pushed"] = now_iso
+        self._save()
+        return True
 
     def add_owed(self, spool_id, job_key, grams, now_iso, **seen):
         """Hold a print's grams against the spool's record (opening it, reason spoolman_zero).

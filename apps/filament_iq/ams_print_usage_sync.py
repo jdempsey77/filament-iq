@@ -4178,24 +4178,58 @@ class AmsPrintUsageSync(FilamentIQBase):
         live = _tag_uuid(self.get_state(entity, attribute="tray_uuid")) if entity else ""
         return live or (getattr(self, "_start_tray_uuid", None) or {}).get(slot, "")
 
-    def _disagree_opened(self, rec, slot) -> None:
-        """One bell entry when a spool's record opens (no push, no question: the resolver settles it by rule)."""
+    # Jerry 12-15 21:30: no alert per record. A record is a log line and (with the hac chip) a dashboard state; the
+    # resolver settles it. Only an egregious gap, or a fault that can lose grams, sends one push naming his action.
+    DISAGREE_EGREGIOUS_FRACTION = 0.5    # a gap of half the tray or more (500 g on 1 kg)
+
+    def _tray_weight_g(self, slot) -> float:
+        entity = self._tray_entity_by_slot.get(slot)
+        try:
+            tw = float(self.get_state(entity, attribute="tray_weight") or 0) if entity else 0.0
+        except (TypeError, ValueError):
+            tw = 0.0
+        return tw if TRAY_WEIGHT_MIN_G <= tw <= TRAY_WEIGHT_MAX_G else 1000.0
+
+    def _disagree_check_egregious(self, rec, slot) -> None:
+        """One push per record, only when gauge and Spoolman are at least half a tray apart: the scale settles it."""
+        gauge, sm = rec.get("gauge_g"), rec.get("spoolman_g")
+        if gauge is None or sm is None or rec.get("pushed"):
+            return
+        gap, limit = abs(gauge - sm), round(self.DISAGREE_EGREGIOUS_FRACTION * self._tray_weight_g(slot), 1)
+        if gap < limit:
+            return
         sid = rec["spool_id"]
+        self.log(f"DISAGREE_EGREGIOUS slot={slot} spool_id={sid} gauge_g={gauge} spoolman_g={sm} gap_g={gap:.1f} "
+                 f"limit_g={limit}", level="WARNING")
         try:
             self.fiq_notify(
-                f"Spool #{sid} weights disagree",
-                (f"Spool #{sid} (slot {slot}): the tray gauge reads {rec['gauge_g']} g and Spoolman "
-                 f"{rec['spoolman_g']} g ({', '.join(rec['reasons'])}). Nothing is written while they disagree; "
-                 f"Filament IQ settles it by rule and logs each step."),
-                notification_id=f"fiq_disagree_spool_{sid}",
+                f"Weigh spool #{sid}",
+                (f"Slot {slot}: the gauge reads {gauge:.0f} g, Spoolman {sm:.0f} g ({gap:.0f} g apart). "
+                 f"Weigh spool #{sid} on print-ops: the scale settles it. Nothing is written until then."),
+                push=True, tag=f"fiq-disagree-spool-{sid}",
             )
         except Exception as exc:
             self.log(f"DISAGREE_NOTIFY_FAILED spool_id={sid} error={exc}", level="WARNING")
+            return
+        self._disagree_ledger().mark_pushed(sid, self._now_utc().isoformat())
 
     def _ledger_saved(self, what) -> None:
         err = self._disagree_ledger().save_error
-        if err:
-            self.log(f"DISAGREE_SAVE_FAILED {what} error={err}", level="WARNING")
+        if not err:
+            return
+        self.log(f"DISAGREE_SAVE_FAILED {what} error={err}", level="WARNING")
+        if getattr(self, "_disagree_fault_pushed", False):
+            return
+        self._disagree_fault_pushed = True       # one push per AppDaemon run: a fault, not a stream
+        try:
+            self.fiq_notify(
+                "Filament IQ can't save disagree.json",
+                (f"Owed grams are held in memory only and are lost if AppDaemon restarts ({err}). "
+                 f"Check the AppDaemon data folder on HA (disk space, permissions)."),
+                push=True, tag="fiq-disagree-save-failed",
+            )
+        except Exception as exc:
+            self.log(f"DISAGREE_NOTIFY_FAILED fault error={exc}", level="WARNING")
 
     def _note_disagree(self, spool_id, reason, slot=None, gauge_g=None, spoolman_g=None, tray_uuid=None) -> None:
         if not spool_id or spool_id <= 0:
@@ -4210,8 +4244,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self.log(f"DISAGREE_{'OPENED' if opened else 'NOTED'} {what} gauge_g={rec['gauge_g']} "
                  f"spoolman_g={rec['spoolman_g']} owed_g={self._disagree_ledger().owed_g(spool_id):.2f}",
                  level="WARNING" if opened else "INFO")
-        if opened:
-            self._disagree_opened(rec, slot)
+        self._disagree_check_egregious(rec, slot)
 
     def _hold_owed(self, decision, job_key, spoolman_g) -> None:
         """IN-1805 3A: grams a print used on a spool Spoolman shows at 0 are held against its record, not dropped and
@@ -4220,7 +4253,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         if not sid or sid <= 0 or decision.consumption_g <= 0:
             return
         gauge = self._read_fuel_gauge(slot) if self._is_rfid_slot(slot) else None
-        rec, added, opened = self._disagree_ledger().add_owed(
+        rec, added, _ = self._disagree_ledger().add_owed(
             sid, job_key, decision.consumption_g, self._now_utc().isoformat(), slot=slot,
             tray_uuid=self._slot_tray_uuid(slot), gauge_g=gauge if gauge is not None and gauge >= 0 else None,
             spoolman_g=spoolman_g)
@@ -4233,8 +4266,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                      level="WARNING")
         else:
             self.log(f"USAGE_OWED_ALREADY_HELD {what} total_owed_g={total:.2f}", level="INFO")
-        if opened:
-            self._disagree_opened(rec, slot)
+        self._disagree_check_egregious(rec, slot)
 
     def _spoolman_use(self, spool_id, use_weight_g):
         """PUT /api/v1/spool/{id}/use — returns updated spool dict or None on failure."""

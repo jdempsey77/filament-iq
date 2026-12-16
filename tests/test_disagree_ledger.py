@@ -97,8 +97,11 @@ def _d(grams=11.07):
     return SlotDecision(slot=1, spool_id=99, consumption_g=grams, method="3mf", skip_reason=None, confidence="high")
 
 
-def _bells(app):
-    return [c for c in app._service_calls if c.get("service") == "persistent_notification/create"]
+def _alerts(app):
+    """Every bell entry or push (Jerry 12-15 21:30: none for a normal record)."""
+    return [c for c in app._service_calls
+            if c.get("service") in ("persistent_notification/create", "script/notify_jerry")
+            or str(c.get("service", "")).startswith("notify/")]
 
 
 def test_a_print_on_a_spoolman_zero_is_owed_not_dropped(tmp_path):
@@ -108,17 +111,15 @@ def test_a_print_on_a_spoolman_zero_is_owed_not_dropped(tmp_path):
     data = json.loads((tmp_path / "disagree.json").read_text())
     assert data["99"]["owed"][0]["g"] == 11.07 and data["99"]["gauge_g"] == 420.0 and data["99"]["spoolman_g"] == 0.0
     assert _has_log(app, "USAGE_OWED_HELD slot=1 spool_id=99 job_key=job_a owed_g=11.07 total_owed_g=11.07")
-    bells = _bells(app)
-    assert len(bells) == 1 and "disagree" in bells[0]["title"].lower()
+    assert _alerts(app) == []                 # 420 g apart is under half the tray: a log line, no alert
 
 
-def test_a_retried_finish_holds_the_grams_once_and_bells_once(tmp_path):
+def test_a_retried_finish_holds_the_grams_once(tmp_path):
     app, _ = _zero_app(tmp_path)
     app._execute_writes([_d()], "job_a")
     app._execute_writes([_d()], "job_a")
     assert app._disagree_ledger().owed_g(99) == 11.07
     assert _has_log(app, "USAGE_OWED_ALREADY_HELD")
-    assert len(_bells(app)) == 1
 
 
 def test_a_second_print_adds_to_the_owed_grams(tmp_path):
@@ -126,7 +127,6 @@ def test_a_second_print_adds_to_the_owed_grams(tmp_path):
     app._execute_writes([_d()], "job_a")
     app._execute_writes([_d(4.0)], "job_b")
     assert app._disagree_ledger().owed_g(99) == 15.07
-    assert len(_bells(app)) == 1
 
 
 def test_a_non_rfid_spool_at_zero_is_owed_too(tmp_path):
@@ -180,3 +180,55 @@ def test_a_gap_inside_the_band_opens_no_record(tmp_path):
     app._reconcile_rfid_weight_slot(1)
     assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF")
     assert app._disagree_ledger().records() == {}
+
+
+# ── alerts: only an egregious gap or a fault (Jerry 12-15 21:30) ─────
+
+def test_an_egregious_gap_sends_one_push_naming_the_weigh(tmp_path):
+    app, _ = _zero_app(tmp_path, gauge="900.0")          # 900 g apart on a 1 kg tray
+    app._execute_writes([_d()], "job_a")
+    app._execute_writes([_d(4.0)], "job_b")
+    alerts = _alerts(app)
+    assert len(alerts) == 1, alerts
+    assert "weigh spool #99" in (alerts[0].get("title", "") + alerts[0].get("message", "")).lower()
+    assert alerts[0].get("service") != "persistent_notification/create"          # a push, not a bell
+    assert app._disagree_ledger().get(99)["pushed"]
+    assert _has_log(app, "DISAGREE_EGREGIOUS slot=1 spool_id=99")
+
+
+def test_the_push_is_not_repeated_after_a_restart(tmp_path):
+    app, _ = _zero_app(tmp_path, gauge="900.0")
+    app._execute_writes([_d()], "job_a")
+    again, _ = _zero_app(tmp_path, gauge="900.0")
+    again._execute_writes([_d(4.0)], "job_b")
+    assert _alerts(again) == []
+
+
+def test_a_gap_just_under_half_the_tray_sends_nothing(tmp_path):
+    app, _ = _zero_app(tmp_path, gauge="499.0")
+    app._execute_writes([_d()], "job_a")
+    assert _alerts(app) == [] and not _has_log(app, "DISAGREE_EGREGIOUS")
+
+
+def test_a_gap_of_exactly_half_the_tray_pushes(tmp_path):
+    app, _ = _zero_app(tmp_path, gauge="500.0")
+    app._execute_writes([_d()], "job_a")
+    assert len(_alerts(app)) == 1
+
+
+def test_a_gauge_disagreement_inside_half_the_tray_sends_nothing(tmp_path):
+    app = _reconcile_app(slot=1, spool_id=99, remain=42, tray_weight=1000, spoolman_remaining=800.0)
+    app._disagree_path = tmp_path / "disagree.json"
+    app._reconcile_rfid_weight_slot(1)
+    assert app._disagree_ledger().get(99) and _alerts(app) == []
+
+
+def test_a_failed_save_pushes_once_naming_the_check(tmp_path):
+    app, _ = _zero_app(tmp_path)
+    app._disagree_path = tmp_path / "missing-dir" / "disagree.json"
+    app._execute_writes([_d()], "job_a")
+    app._execute_writes([_d(4.0)], "job_b")
+    alerts = _alerts(app)
+    assert len(alerts) == 1, alerts
+    assert "data folder" in alerts[0].get("message", "").lower()
+    assert _has_log(app, "DISAGREE_SAVE_FAILED")

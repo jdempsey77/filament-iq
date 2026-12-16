@@ -1,7 +1,7 @@
 {
  "id": "17_wrong_zero_in_spoolman",
  "title": "Spoolman says 0 g, the tray clearly has filament (IN-1800 09:54)",
- "notes": "Spool 99 (RFID) is at 0 g in Spoolman (a bad earlier write) while its tray reads 42% = 420 g with its tag present. An 11.07 g print runs on it and finishes; the gauge stays at 42% (one 1% step is 10 g). The 0 and the gauge disagree: under Jerry's 12-15 rule neither side wins. Nothing may confirm the 0 (location Empty, archive) or overwrite it from one gauge reading (remaining_weight reset); 99 stays bound in AMS1_Slot1. Decide 3A (Jerry 12-15, IN-1805): the print's slicer 11.07 g is held as owed on 99's Disagree record, neither charged (Spoolman has no clamp: a /use would read -11.07 g) nor dropped; the resolver (2b-3) charges or drops it by rule. The record opening sends one Disagree bell entry.",
+ "notes": "Spool 99 (RFID) is at 0 g in Spoolman (a bad earlier write) while its tray reads 42% = 420 g with its tag present. An 11.07 g print runs on it and finishes; the gauge stays at 42% (one 1% step is 10 g). The 0 and the gauge disagree: under Jerry's 12-15 rule neither side wins. Nothing may confirm the 0 (location Empty, archive) or overwrite it from one gauge reading (remaining_weight reset); 99 stays bound in AMS1_Slot1. Decide 3A (Jerry 12-15, IN-1805): the print's slicer 11.07 g is held as owed on 99's Disagree record, neither charged (Spoolman has no clamp: a /use would read -11.07 g) nor dropped; the resolver (2b-3) charges or drops it by rule. No alert: 420 g apart is under half the tray, so the record is a log line and a dashboard state (Jerry 12-15 21:30: only an egregious gap or a fault alerts him).",
  "reconcile": true,
  "slots": [
   {"slot": 1, "spool_id": 99, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 42, "spoolman_remaining_g": 0, "initial_g": 1000}
@@ -19,7 +19,6 @@
   "location": {"99": "AMS1_Slot1"},
   "not_emptied": [99],
   "no_write": {"99": ["use", "remaining", "location", "archived"]},
-  "alerts": ["disagree"],
   "tolerance_g": 0.5
  }
 }
