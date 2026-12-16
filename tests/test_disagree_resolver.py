@@ -385,3 +385,27 @@ def test_a_finish_that_stops_early_leaves_no_tracking(tmp_path):
     with pytest.raises(RuntimeError):
         app._do_finish("finish")
     assert app._finish_tracking == {}
+
+
+def test_r1_never_writes_zero_from_a_stored_zero_reading(tmp_path):
+    # #173 round 3: readings at 0 % then a gauge at 1 % (10 g) sit within one step, so the run looks stable;
+    # R1 would set remaining to the stored 0 g. Every reading in the run must be above 0.
+    led = _ledger(tmp_path, gauge_g=0.0, spoolman_g=500.0, owed=0)
+    led.note_print(99, _iso(5), drop_g=10.0, slicer_g=11.07)
+    _readings(led, [10, 20, 30, 40], g=0.0)
+    assert _ev(led, 45, gauge_g=10.0, spoolman_g=500.0) is None
+
+
+def test_r1_waits_while_a_zero_reading_is_in_the_run(tmp_path):
+    led = _ledger(tmp_path, gauge_g=0.0, spoolman_g=500.0, owed=0)
+    led.note_print(99, _iso(5), drop_g=10.0, slicer_g=11.07)
+    _readings(led, [10, 20], g=0.0)
+    _readings(led, [30, 40, 50], g=10.0)               # within one step of 0 g, so the run goes on
+    assert _ev(led, 50, gauge_g=10.0, spoolman_g=500.0) is None
+
+
+def test_the_open_long_note_logs_once_per_record(tmp_path):
+    app, _, _ = _usage(tmp_path, tracked=False)
+    app._clock += datetime.timedelta(days=7)
+    _ticks(app, 3)
+    assert sum("DISAGREE_OPEN_LONG" in m for m, _ in app._log_calls) == 1
