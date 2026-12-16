@@ -240,7 +240,8 @@ def _number(v) -> bool:
 
 def _valid(rec) -> bool:
     """A record every later step can use without raising (#171 gate: a non-number would raise inside the writes)."""
-    return (isinstance(rec, dict) and isinstance(rec.get("owed"), list) and isinstance(rec.get("reasons"), list)
+    return (isinstance(rec, dict) and _number(rec.get("spool_id"))
+            and isinstance(rec.get("owed"), list) and isinstance(rec.get("reasons"), list)
             and all(isinstance(o, dict) and "job" in o and _number(o.get("g")) for o in rec["owed"])
             and all(rec.get(f) is None or _number(rec.get(f)) for f in ("gauge_g", "spoolman_g"))
             and isinstance(rec.get("readings", []), list)

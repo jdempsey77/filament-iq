@@ -2099,6 +2099,12 @@ class AmsPrintUsageSync(FilamentIQBase):
 
     def _do_finish(self, status: str) -> None:
         """Orchestrate the five phases of print finish processing."""
+        try:
+            self._do_finish_phases(status)
+        finally:
+            self._finish_tracking = {}      # #173 re-gate: a finish that stops early leaves no tracking behind
+
+    def _do_finish_phases(self, status: str) -> None:
 
         # ── COLLECT ──────────────────────────────────────────────────────
         self._end_snapshot, end_tray_uuid = self._build_end_snapshot()
@@ -4289,6 +4295,8 @@ class AmsPrintUsageSync(FilamentIQBase):
         sid = rec["spool_id"]
         self.log(f"DISAGREE_EGREGIOUS slot={slot} spool_id={sid} gauge_g={gauge} spoolman_g={sm} gap_g={gap:.1f} "
                  f"limit_g={limit}", level="WARNING")
+        if not self.fiq_enabled():
+            return          # #171 re-gate: paused, fiq_notify sends nothing; the push goes once the pause ends
         try:
             self.fiq_notify(
                 f"Weigh spool #{sid}",
@@ -4434,7 +4442,11 @@ class AmsPrintUsageSync(FilamentIQBase):
                 if slot is None or self._read_spool_id(slot) != spool_id:
                     continue
                 gauge_g, tray_weight, uuid = None, self._tray_weight_g(slot), self._slot_tray_uuid(slot)
-                if self._is_rfid_slot(slot):
+                blocked = self._gauge_block_reason(slot, spool_id) if self._is_rfid_slot(slot) else None
+                if blocked:
+                    self.log(f"DISAGREE_TICK_GAUGE_SKIPPED slot={slot} spool_id={spool_id} reason={blocked}",
+                             level="DEBUG")
+                if self._is_rfid_slot(slot) and not blocked:
                     remain = self._gauge_remain(slot)
                     if remain is not None and 0 <= remain <= 100:
                         gauge_g = round(remain / 100.0 * tray_weight, 1)
@@ -4452,6 +4464,21 @@ class AmsPrintUsageSync(FilamentIQBase):
                 self.log(f"DISAGREE_TICK_ERROR spool_id={spool_id} error={exc}", level="WARNING")
         if led.records():
             self._publish_disagree()                  # readings move the chip's "waiting on"
+
+    def _gauge_block_reason(self, slot, spool_id):
+        """#173 re-gate: why the gauge may not drive a Spoolman write now (the reconcile's own guards), or None.
+        The tick then takes no reading and runs no gauge rule (R1, R2); R3 needs no gauge and still runs."""
+        if not self._weight_reconcile_enabled:
+            return "weight_reconcile_disabled"
+        if self.get_state(f"input_boolean.ams_slot_{slot}_ran_out") == "on":
+            return "ran_out"
+        if self._gauge_still_stuck(slot, spool_id):
+            return "gauge_stuck"
+        entity = self._tray_entity_by_slot.get(slot)
+        remain_enabled = self.get_state(entity, attribute="remain_enabled") if entity else None
+        if remain_enabled is False or str(remain_enabled).strip().lower() == "false":
+            return "remain_disabled"
+        return None
 
     def _hold_owed(self, decision, job_key, spoolman_g) -> None:
         """IN-1805 3A: grams a print used on a spool Spoolman shows at 0 are held against its record, not dropped and
