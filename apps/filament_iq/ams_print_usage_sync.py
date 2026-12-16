@@ -96,6 +96,7 @@ _METHOD_LABELS = {
     "3mf_depleted":            "Slicer data (depleted)",
     "3mf_empty_at_finish":     "Slicer data (spool lifted at finish)",
     "3mf_depletion_suspect":   "Slicer data (depletion doubtful)",
+    "3mf_emptied_idle":        "Slicer data (spool pulled while idle)",
     "depleted_nonrfid":        "Depleted",
     "no_evidence":             "—",
     "runout_split":            "Recorded — runout split",
@@ -697,6 +698,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             tray_state = str(self.get_state(entity) or "").strip() if entity else ""
             tray_empty = tray_state == "Empty"
             empty_age_s = self._tray_empty_age_s(entity) if tray_empty else None
+            emptied_while_feeding = self._emptied_while_feeding(slot, empty_age_s) if tray_empty else None
             tray_active_seconds = self._summarize_tray_times().get(slot, 0.0)
 
             # RFID fuel gauge readings
@@ -765,12 +767,36 @@ class AmsPrintUsageSync(FilamentIQBase):
                 spoolman_remaining=spoolman_remaining,
                 empty_age_s=empty_age_s,
                 normal_finish=str(status or "").strip().lower() == "finish",
+                emptied_while_feeding=emptied_while_feeding,
             ))
 
         return inputs
 
     def _now_utc(self) -> datetime.datetime:
         return datetime.datetime.now(datetime.timezone.utc)
+
+    # IN-1805 2b-2: on a real runout the AMS can switch to the backup slot a little before the empty tray reports.
+    EMPTIED_WHILE_FEEDING_GRACE_S = 300.0
+
+    def _emptied_while_feeding(self, slot, empty_age_s):
+        """True when the slot was feeding (an active segment, plus the switch grace) at the moment its tray went
+        Empty; False when it was not; None when that can't be known (no segments, no empty time)."""
+        segments = (getattr(self, "_tray_active_times", None) or {}).get(slot) or []
+        if empty_age_s is None or not segments:
+            return None
+        now = self._now_utc().replace(tzinfo=None)
+        emptied_at = now - datetime.timedelta(seconds=float(empty_age_s))
+        grace = datetime.timedelta(seconds=self.EMPTIED_WHILE_FEEDING_GRACE_S)
+        try:
+            for seg in segments:
+                start, end = seg.get("start"), seg.get("end") or now
+                if start is not None and start <= emptied_at <= end + grace:
+                    return True
+        except TypeError:
+            return None
+        self.log(f"TRAY_EMPTIED_WHILE_IDLE slot={slot} empty_age_s={float(empty_age_s):.0f} — not a runout: "
+                 f"another slot was feeding when this tray went Empty", level="INFO")
+        return False
 
     def _tray_empty_age_s(self, entity):
         """Seconds since the tray entity last changed (to Empty); None if unknown."""
@@ -1069,7 +1095,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                     )
 
     # Methods that mean "the spool did not run out": never zeroed by the ran_out boolean.
-    _NOT_RUN_OUT_METHODS = frozenset({"3mf_empty_at_finish", "3mf_depletion_suspect"})
+    _NOT_RUN_OUT_METHODS = frozenset({"3mf_empty_at_finish", "3mf_depletion_suspect", "3mf_emptied_idle"})
 
     def _apply_runout_zero_overrides(self, decisions: list) -> None:
         """After _execute_writes, zero out Spoolman remaining for slots whose spool ran out.
@@ -4140,7 +4166,8 @@ class AmsPrintUsageSync(FilamentIQBase):
         # A 0 % reading never seeds: remaining -> 0 is a destructive write, and one bad read can't make it (gate, #170).
         # Nor does a reading above Spoolman's: a never-charged spool sits at its initial weight, so a seed only lowers it.
         if used_g == 0 and 0 < rfid_weight_g < spoolman_weight_g:
-            self._seed_rfid_weight(slot, spool_id, rfid_weight_g, spoolman_weight_g)
+            if self._seed_confirmed(slot, spool_id, rfid_weight_g, tray_weight):
+                self._seed_rfid_weight(slot, spool_id, rfid_weight_g, spoolman_weight_g)
             return
         limit_g = round(RFID_DISAGREE_FRACTION * tray_weight, 1)
         word, level = ("RFID_WEIGHT_DISAGREE", "WARNING") if delta > limit_g else ("RFID_WEIGHT_GAUGE_DIFF", "INFO")
@@ -4152,6 +4179,30 @@ class AmsPrintUsageSync(FilamentIQBase):
         if delta > limit_g:
             self._note_disagree(spool_id, REASON_GAUGE, slot=slot, gauge_g=rfid_weight_g, spoolman_g=spoolman_weight_g,
                                 tray_uuid=_tag_uuid(self.get_state(entity, attribute="tray_uuid")))
+
+    # IN-1805 2b-2 (two-signal rule; #170 gate follow-up): a seed sets a weight from the gauge, so one reading is not
+    # enough. Two readings of the same spool, still never charged, at least SEED_MIN_APART_S apart and within one gauge
+    # step (1 % of the tray) of each other. A restart forgets the first reading: that only delays a seed.
+    SEED_MIN_APART_S = 600.0
+
+    def _seed_confirmed(self, slot, spool_id, rfid_weight_g, tray_weight) -> bool:
+        pending = getattr(self, "_seed_pending", None)
+        if pending is None:
+            pending = self._seed_pending = {}
+        now = self._now_utc()
+        first = pending.get(spool_id)
+        step_g = round(tray_weight / 100.0, 1)
+        if first is not None and abs(rfid_weight_g - first[0]) <= step_g:
+            if (now - first[1]).total_seconds() >= self.SEED_MIN_APART_S:
+                pending.pop(spool_id, None)
+                return True
+            self.log(f"RFID_WEIGHT_SEED_WAIT slot={slot} spool_id={spool_id} rfid={rfid_weight_g}g — the readings "
+                     f"agree but are under {self.SEED_MIN_APART_S:.0f} s apart", level="INFO")
+            return False
+        pending[spool_id] = (rfid_weight_g, now)
+        self.log(f"RFID_WEIGHT_SEED_PENDING slot={slot} spool_id={spool_id} rfid={rfid_weight_g}g — a never-charged "
+                 f"spool is seeded once a second reading agrees", level="INFO")
+        return False
 
     def _seed_rfid_weight(self, slot, spool_id, rfid_weight_g, spoolman_weight_g):
         """IN-1805 2a: the first weight of a never-charged RFID spool comes from its gauge (one PATCH)."""

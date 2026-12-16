@@ -3054,10 +3054,16 @@ class AmsRfidReconcile(FilamentIQBase):
                 )
                 continue
             rem = self._safe_float(prev.get("remaining_weight"), -1.0)
+            # IN-1805 2b-2 (two-signal rule): 0 g alone never moves a spool to Empty here. A spool that ran out was
+            # moved to Empty by usage sync when its charge reached 0 (it fed and was charged). One still at this slot's
+            # location with 0 g has only that number (harness 15b: a wrong 0 on a spool pulled out while idle).
+            dest = LOCATION_NOT_IN_AMS
             if rem <= 0 and rem != -1.0:
-                dest = LOCATION_EMPTY
-            else:
-                dest = LOCATION_NOT_IN_AMS
+                self.log(
+                    f"PREV_OCCUPANT_EMPTY_HELD slot={slot} spool_id={prev_id} remaining={rem} — 0 g alone is one "
+                    f"signal; moved to {LOCATION_NOT_IN_AMS}, not {LOCATION_EMPTY}",
+                    level="WARNING",
+                )
             self._spoolman_patch(f"/api/v1/spool/{prev_id}", {"location": dest})
             self.log(
                 f"PREV_OCCUPANT_MOVED slot={slot} spool_id={prev_id} from={norm_slot_loc} to={dest} remaining={rem}",

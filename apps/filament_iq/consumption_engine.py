@@ -60,6 +60,9 @@ class SlotInput:
     empty_age_s: float | None = None
     # True only for status=finish (a print that completed normally).
     normal_finish: bool = False
+    # IN-1805 2b-2 (two-signal rule): was this slot feeding when its tray went Empty? True / False from the slot's
+    # active segments and the tray's last change; None = unknown (no segments after a restart, no empty time).
+    emptied_while_feeding: bool | None = None
 
 
 # 3MF methods set by the runout split: a real runout with a continuation slot.
@@ -102,15 +105,42 @@ def decide_consumption(
     return [_decide_slot(inp, min_consumption_g, max_consumption_g) for inp in inputs]
 
 
+def _emptied_idle(inp: SlotInput) -> SlotDecision | None:
+    """IN-1805 2b-2: an Empty tray is a runout only with activity behind it. A tray that went Empty while another slot
+    was feeding was pulled out (harness 15d), so it is charged its slicer grams, never its whole remaining."""
+    if not inp.tray_empty or inp.emptied_while_feeding is not False or inp.threemf_method in RUNOUT_SPLIT_METHODS:
+        return None
+    if inp.threemf_used_g is not None:
+        return SlotDecision(
+            slot=inp.slot,
+            spool_id=inp.spool_id,
+            consumption_g=inp.threemf_used_g,
+            method="3mf_emptied_idle",
+            skip_reason=None,
+            confidence=_threemf_confidence(inp.threemf_method),
+        )
+    return SlotDecision(
+        slot=inp.slot,
+        spool_id=inp.spool_id,
+        consumption_g=0.0,
+        method="no_evidence",
+        skip_reason="EMPTIED_WHILE_IDLE: the tray went Empty while another slot was feeding; no slicer figure",
+        confidence="none",
+    )
+
+
 def _decide_slot(inp: SlotInput, min_g: float, max_g: float) -> SlotDecision:
-    if inp.is_rfid:
+    idle = _emptied_idle(inp)
+    if idle is not None:
+        decision = idle
+    elif inp.is_rfid:
         decision = _decide_rfid(inp, min_g)
     else:
         decision = _decide_nonrfid(inp)
 
     # Sanity gates
     _METHODS_EXEMPT_FROM_MIN = frozenset({
-        "3mf", "3mf_depleted", "3mf_empty_at_finish", "3mf_depletion_suspect",
+        "3mf", "3mf_depleted", "3mf_empty_at_finish", "3mf_depletion_suspect", "3mf_emptied_idle",
     })
 
     if decision.method != "no_evidence":
