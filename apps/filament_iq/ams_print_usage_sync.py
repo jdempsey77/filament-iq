@@ -31,7 +31,7 @@ from collections import OrderedDict
 import hassapi as hass
 
 from .base import FilamentIQBase, build_slot_mappings, TERMINAL_PRINT_STATES
-from .disagree_ledger import DisagreeLedger, REASON_GAUGE, REASON_HELD, evaluate as disagree_evaluate
+from .disagree_ledger import DisagreeLedger, REASON_GAUGE, REASON_HELD, evaluate as disagree_evaluate, waiting_on
 
 DISAGREE_TICK_S = 600
 
@@ -430,6 +430,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         # IN-1805 2b-3: open Disagree records resolve by rule; idle gauge readings every 10 min feed R1.
         self.run_every(self._disagree_tick, self.datetime() + datetime.timedelta(seconds=DISAGREE_TICK_S),
                        DISAGREE_TICK_S)
+        self._publish_disagree()          # 2b-4: the chip has its sensor again after a restart
 
         # Phase 3: swap detection listeners + rehydration
         if self._lifecycle_phase3:
@@ -4308,7 +4309,39 @@ class AmsPrintUsageSync(FilamentIQBase):
             return
         self._disagree_ledger().mark_pushed(sid, self._now_utc().isoformat())
 
+    DISAGREE_SENSOR = "sensor.filament_iq_disagree"
+
+    def _publish_disagree(self) -> None:
+        """IN-1805 2b-4: the open records for the read-only dashboard chip. State = how many are open."""
+        try:
+            recs = sorted(self._disagree_ledger().records().values(), key=lambda r: r.get("since") or "")
+            rows = [{"spool_id": r["spool_id"], "slot": r.get("slot"), "gauge_g": r.get("gauge_g"),
+                     "spoolman_g": r.get("spoolman_g"), "owed_g": round(sum(float(o["g"]) for o in r["owed"]), 2),
+                     "reasons": list(r["reasons"]), "since": r.get("since"), "waiting_on": waiting_on(r)}
+                    for r in recs]
+            self.set_state(self.DISAGREE_SENSOR, state=len(rows), attributes={
+                "friendly_name": "Filament IQ Disagree", "icon": "mdi:scale-unbalanced",
+                "records": rows, "slots": self._disagree_slots(rows),
+            })
+        except Exception as exc:
+            self.log(f"DISAGREE_PUBLISH_FAILED error={exc}", level="WARNING")
+
+    def _disagree_slots(self, rows) -> dict:
+        """#174 gate: {slot: spool} only for a record whose spool is the one bound to that slot now. A spool that
+        left the AMS keeps its record but claims no slot, so two records can't fight over one."""
+        out = {}
+        for r in rows:
+            slot = r.get("slot")
+            try:
+                bound = self._read_spool_id(int(slot)) if slot is not None else 0
+            except (TypeError, ValueError):
+                bound = 0
+            if bound > 0 and bound == int(r["spool_id"]):
+                out[str(slot)] = r["spool_id"]
+        return out
+
     def _ledger_saved(self, what) -> None:
+        self._publish_disagree()
         err = self._disagree_ledger().save_error
         if not err:
             return
@@ -4431,6 +4464,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                              f"readings={len(rec.get('readings', []))} tracked={rec.get('tracked')}", level="INFO")
             except Exception as exc:                  # one record never stops the others
                 self.log(f"DISAGREE_TICK_ERROR spool_id={spool_id} error={exc}", level="WARNING")
+        if led.records():
+            self._publish_disagree()                  # readings move the chip's "waiting on"
 
     def _gauge_block_reason(self, slot, spool_id):
         """#173 re-gate: why the gauge may not drive a Spoolman write now (the reconcile's own guards), or None.
