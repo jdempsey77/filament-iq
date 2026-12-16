@@ -206,6 +206,18 @@ def evaluate(rec, now_iso, gauge_g, spoolman_g, tray_uuid, tray_weight=1000.0):
     return None
 
 
+def waiting_on(rec) -> str:
+    """What the record waits on, in words, for the dashboard chip (2b-4). R2 and R3 need no wait: they act when seen."""
+    if rec.get("gauge_g") is None:
+        return "no gauge on this spool: a weigh settles it"
+    if not rec.get("tracked"):
+        return "R1 waits for a print on this spool the gauge tracks; a weigh settles it now"
+    runs = rec.get("readings") or []
+    span_min = _seconds(runs[0][0], runs[-1][0]) / 60 if len(runs) > 1 else 0
+    return (f"R1 has {min(len(runs), READINGS_MIN)} of {READINGS_MIN} idle readings over {span_min:.0f} of "
+            f"{READING_SPAN_S / 60:.0f} min; a weigh settles it now")
+
+
 def _seconds(a_iso, b_iso) -> float:
     import datetime
     return (datetime.datetime.fromisoformat(b_iso) - datetime.datetime.fromisoformat(a_iso)).total_seconds()
