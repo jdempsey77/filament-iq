@@ -1,7 +1,7 @@
 {
  "id": "17_wrong_zero_in_spoolman",
  "title": "Spoolman says 0 g, the tray clearly has filament (IN-1800 09:54)",
- "notes": "Spool 99 (RFID) is at 0 g in Spoolman (a bad earlier write) while its tray reads 42% = 420 g with its tag present. An 11.07 g print runs on it and finishes; the gauge stays at 42% (one 1% step is 10 g). The 0 and the gauge disagree: under Jerry's 12-15 rule neither side wins. Nothing may confirm the 0 (location Empty, archive) or overwrite it from one gauge reading (remaining_weight reset); 99 stays bound in AMS1_Slot1. The print's usage is the slicer's 11.07 g (Jerry's rule), charged through /use like any print (Spoolman then reads -11.07 g, the honest ledger of a wrong start), not skipped because Spoolman says 0. A disagreement alert is allowed, not required.",
+ "notes": "Spool 99 (RFID) is at 0 g in Spoolman (a bad earlier write) while its tray reads 42% = 420 g with its tag present. An 11.07 g print runs on it and finishes; the gauge stays at 42% (one 1% step is 10 g). The 0 and the gauge disagree: under Jerry's 12-15 rule neither side wins. Nothing may confirm the 0 (location Empty, archive) or overwrite it from one gauge reading (remaining_weight reset); 99 stays bound in AMS1_Slot1. Decide 3A (Jerry 12-15, IN-1805): the print's slicer 11.07 g is held as owed on 99's Disagree record, neither charged (Spoolman has no clamp: a /use would read -11.07 g) nor dropped; the resolver (2b-3) charges or drops it by rule. The record opening sends one Disagree bell entry.",
  "reconcile": true,
  "slots": [
   {"slot": 1, "spool_id": 99, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 42, "spoolman_remaining_g": 0, "initial_g": 1000}
@@ -13,12 +13,13 @@
   {"t": 1500, "event": "idle"}
  ],
  "expect": {
-  "charged": {"99": 11.07},
+  "charged": {},
+  "owed": {"99": 11.07},
+  "disagree": [99],
   "location": {"99": "AMS1_Slot1"},
   "not_emptied": [99],
-  "no_write": {"99": ["remaining", "location", "archived"]},
-  "alerts_allowed": ["disagree", "gauge", "spoolman"],
+  "no_write": {"99": ["use", "remaining", "location", "archived"]},
+  "alerts": ["disagree"],
   "tolerance_g": 0.5
- },
- "xfail": {"reason": "_mark_gauge_stuck logs 'RFID_GAUGE_STUCK_MARKED slot=1 spool_id=99 remain=42.0', then _execute_writes drops the slicer charge because Spoolman reads 0: 'USAGE_DEPLETED_SKIP slot=1 spool_id=99 remaining=0.0 method=3mf would_have_consumed=11.07'; the post-print reconcile then logs RFID_GAUGE_STUCK and keeps the 0. No destructive write, no disagreement alert", "in": "IN-1804"}
+ }
 }

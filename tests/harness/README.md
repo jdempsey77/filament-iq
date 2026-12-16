@@ -73,6 +73,8 @@ Plain JSON (no YAML dependency in CI). The `//` comments below are for explanati
   "alerts_allowed": ["disagree"],           // may be sent, not required (an alert matching neither list fails)
   "location": {"99": "AMS1_Slot1"},         // Spoolman location after everything
   "no_write": {"99": ["use", "remaining", "location", "archived"]},   // "should NOT write" (below)
+  "owed": {"99": 11.07},                    // grams held on the spool's Disagree record (disagree.json, IN-1805)
+  "disagree": [99],                         // exactly these spools have an open Disagree record
   "tolerance_g": 1.0
  },
  "xfail": {"reason": "what today's code gets wrong", "in": "IN-1493"}   // optional: strict xfail

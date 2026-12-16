@@ -1,0 +1,182 @@
+"""IN-1805 2b-1: the Disagree + owed ledger.
+
+A spool whose gauge and Spoolman disagree, or whose print met a Spoolman 0, gets one record (per spool, never per
+slot). Decide 3A: a print on a spool Spoolman shows at 0 is held as owed on that record, not charged (Spoolman has
+no clamp, so a /use would go negative) and not dropped (the old USAGE_DEPLETED_SKIP). Nothing here writes Spoolman."""
+import json
+
+import pytest
+
+from conftest import SpoolmanRecorder
+from filament_iq.consumption_engine import SlotDecision
+from filament_iq.disagree_ledger import DisagreeLedger, REASON_GAUGE, REASON_HELD, REASON_ZERO
+from test_ams_print_usage_sync import _TestableUsageSync, _has_log, _reconcile_app, _rfid_tag_uid_for_slots
+
+T0, T1 = "2026-12-15T21:00:00+00:00", "2026-12-15T22:00:00+00:00"
+
+
+# ── the ledger itself ────────────────────────────────────────────────
+
+def test_a_record_opens_once_and_keeps_every_reason(tmp_path):
+    led = DisagreeLedger(tmp_path / "d.json")
+    rec, opened = led.note(99, REASON_GAUGE, T0, slot=1, gauge_g=420, spoolman_g=0)
+    assert opened and rec["since"] == T0
+    rec, opened = led.note(99, REASON_HELD, T1, slot=1, gauge_g=410)
+    assert not opened
+    assert rec["reasons"] == [REASON_GAUGE, REASON_HELD]
+    assert (rec["since"], rec["updated"], rec["gauge_g"], rec["spoolman_g"]) == (T0, T1, 410.0, 0.0)
+
+
+def test_owed_grams_are_held_once_per_print(tmp_path):
+    led = DisagreeLedger(tmp_path / "d.json")
+    _, added, opened = led.add_owed(99, "job_a", 11.07, T0, slot=1)
+    assert added and opened
+    _, added, opened = led.add_owed(99, "job_a", 11.07, T1, slot=1)       # a retried finish
+    assert not added and not opened
+    led.add_owed(99, "job_b", 5.0, T1, slot=1)
+    assert led.owed_g(99) == 16.07
+    assert led.get(99)["reasons"] == [REASON_ZERO]
+
+
+def test_the_record_follows_the_spool_not_the_slot(tmp_path):
+    led = DisagreeLedger(tmp_path / "d.json")
+    led.add_owed(99, "job_a", 11.07, T0, slot=1, tray_uuid="A" * 32)
+    led.add_owed(99, "job_b", 2.0, T1, slot=3)
+    assert set(led.records()) == {"99"}
+    assert led.get(99)["slot"] == 3 and led.get(99)["tray_uuid"] == "A" * 32
+    assert led.owed_g(99) == 13.07
+
+
+def test_records_survive_a_restart(tmp_path):
+    DisagreeLedger(tmp_path / "d.json").add_owed(99, "job_a", 11.07, T0, slot=1)
+    again = DisagreeLedger(tmp_path / "d.json")
+    assert again.owed_g(99) == 11.07
+    _, added, opened = again.add_owed(99, "job_a", 11.07, T1)
+    assert not added and not opened
+
+
+def test_dry_run_writes_no_file(tmp_path):
+    led = DisagreeLedger(tmp_path / "d.json", dry_run=True)
+    led.add_owed(99, "job_a", 11.07, T0)
+    assert led.owed_g(99) == 11.07                    # held in memory, as a real run would decide
+    assert not (tmp_path / "d.json").exists()
+
+
+@pytest.mark.parametrize("raw", ["not json", "[1, 2]", json.dumps({"99": {"owed": "x", "reasons": []}})])
+def test_a_bad_file_reads_as_no_records(tmp_path, raw):
+    (tmp_path / "d.json").write_text(raw)
+    assert DisagreeLedger(tmp_path / "d.json").records() == {}
+
+
+def test_a_failed_save_is_reported(tmp_path):
+    led = DisagreeLedger(tmp_path / "missing-dir" / "d.json")
+    led.note(99, REASON_GAUGE, T0)
+    assert led.save_error
+
+
+def test_an_unknown_reason_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        DisagreeLedger(tmp_path / "d.json").note(99, "because", T0)
+
+
+# ── usage sync: a print on a spool Spoolman shows at 0 (Decide 3A) ───
+
+def _zero_app(tmp_path, rfid=True, gauge="420.0"):
+    app = _TestableUsageSync(state_map={"input_text.ams_slot_1_spool_id": "99"}, args={})
+    if rfid:
+        app._state_map.update(_rfid_tag_uid_for_slots(app, [1]))
+        app._state_map[app._fuel_gauge_pattern.format(slot=1)] = gauge
+    app._disagree_path = tmp_path / "disagree.json"
+    app._spoolman_get_override = lambda path: {"id": 99, "remaining_weight": 0.0}
+    rec = SpoolmanRecorder()
+    app._spoolman_use, app._spoolman_patch = rec.use, rec.patch
+    return app, rec
+
+
+def _d(grams=11.07):
+    return SlotDecision(slot=1, spool_id=99, consumption_g=grams, method="3mf", skip_reason=None, confidence="high")
+
+
+def _bells(app):
+    return [c for c in app._service_calls if c.get("service") == "persistent_notification/create"]
+
+
+def test_a_print_on_a_spoolman_zero_is_owed_not_dropped(tmp_path):
+    app, rec = _zero_app(tmp_path)
+    app._execute_writes([_d()], "job_a")
+    assert rec.use_count == 0 and rec.patch_count == 0
+    data = json.loads((tmp_path / "disagree.json").read_text())
+    assert data["99"]["owed"][0]["g"] == 11.07 and data["99"]["gauge_g"] == 420.0 and data["99"]["spoolman_g"] == 0.0
+    assert _has_log(app, "USAGE_OWED_HELD slot=1 spool_id=99 job_key=job_a owed_g=11.07 total_owed_g=11.07")
+    bells = _bells(app)
+    assert len(bells) == 1 and "disagree" in bells[0]["title"].lower()
+
+
+def test_a_retried_finish_holds_the_grams_once_and_bells_once(tmp_path):
+    app, _ = _zero_app(tmp_path)
+    app._execute_writes([_d()], "job_a")
+    app._execute_writes([_d()], "job_a")
+    assert app._disagree_ledger().owed_g(99) == 11.07
+    assert _has_log(app, "USAGE_OWED_ALREADY_HELD")
+    assert len(_bells(app)) == 1
+
+
+def test_a_second_print_adds_to_the_owed_grams(tmp_path):
+    app, _ = _zero_app(tmp_path)
+    app._execute_writes([_d()], "job_a")
+    app._execute_writes([_d(4.0)], "job_b")
+    assert app._disagree_ledger().owed_g(99) == 15.07
+    assert len(_bells(app)) == 1
+
+
+def test_a_non_rfid_spool_at_zero_is_owed_too(tmp_path):
+    app, rec = _zero_app(tmp_path, rfid=False)
+    app._execute_writes([_d()], "job_a")
+    assert rec.use_count == 0
+    rec_ = app._disagree_ledger().get(99)
+    assert rec_["gauge_g"] is None and app._disagree_ledger().owed_g(99) == 11.07
+
+
+def test_dry_run_holds_nothing(tmp_path):
+    app, rec = _zero_app(tmp_path)
+    app.dry_run = True
+    app._execute_writes([_d()], "job_a")
+    assert _has_log(app, "WOULD_PATCH") and not _has_log(app, "USAGE_OWED_HELD")
+    assert not (tmp_path / "disagree.json").exists()
+
+
+# ── usage sync: the depletion hold and 2a's disagreement open a record ───
+
+def test_the_depletion_hold_opens_a_record_with_nothing_owed(tmp_path):
+    app = _TestableUsageSync(state_map={"input_text.ams_slot_3_spool_id": "47"}, args={})
+    app._state_map.update(_rfid_tag_uid_for_slots(app, [3]))
+    app._state_map[app._tray_entity_by_slot[3]] = "PLA Basic"
+    app._state_map[app._fuel_gauge_pattern.format(slot=3)] = "180.0"
+    app._disagree_path = tmp_path / "disagree.json"
+    rec = SpoolmanRecorder()
+    app._spoolman_use, app._spoolman_patch = rec.use, rec.patch
+    rec.set_use_response(47, remaining=0.0)
+    app._execute_writes([SlotDecision(slot=3, spool_id=47, consumption_g=100.0, method="3mf",
+                                      skip_reason=None, confidence="high")], "job_h")
+    assert _has_log(app, "USAGE_DEPLETION_HELD")
+    r = app._disagree_ledger().get(47)
+    assert r["reasons"] == [REASON_HELD] and r["gauge_g"] == 180.0 and r["spoolman_g"] == 0.0
+    assert app._disagree_ledger().owed_g(47) == 0.0              # its grams were charged
+
+
+def test_a_gauge_disagreement_opens_a_record_and_writes_nothing(tmp_path):
+    app = _reconcile_app(slot=1, spool_id=99, remain=42, tray_weight=1000, spoolman_remaining=800.0)
+    app._disagree_path = tmp_path / "disagree.json"
+    app._reconcile_rfid_weight_slot(1)
+    assert app._patch_calls == []
+    r = app._disagree_ledger().get(99)
+    assert r["reasons"] == [REASON_GAUGE] and (r["gauge_g"], r["spoolman_g"]) == (420.0, 800.0)
+    assert _has_log(app, "DISAGREE_OPENED slot=1 spool_id=99 reason=gauge_vs_spoolman")
+
+
+def test_a_gap_inside_the_band_opens_no_record(tmp_path):
+    app = _reconcile_app(slot=1, spool_id=99, remain=42, tray_weight=1000, spoolman_remaining=500.0)
+    app._disagree_path = tmp_path / "disagree.json"
+    app._reconcile_rfid_weight_slot(1)
+    assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF")
+    assert app._disagree_ledger().records() == {}
