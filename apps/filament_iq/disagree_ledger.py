@@ -29,6 +29,7 @@ class DisagreeLedger:
         self.dry_run = bool(dry_run)
         self._records = None
         self.save_error = None
+        self.dropped = []          # spool ids of records in the file that failed _valid (the caller logs them)
 
     # ── storage ─────────────────────────────────────────────────────
     def records(self) -> dict:
@@ -39,6 +40,7 @@ class DisagreeLedger:
                     data = json.loads(self.path.read_text())
                     if isinstance(data, dict):
                         self._records = {str(k): v for k, v in data.items() if _valid(v)}
+                        self.dropped = sorted(str(k) for k in data if str(k) not in self._records)
                 except (OSError, ValueError, TypeError):
                     pass
         return self._records
@@ -174,6 +176,7 @@ TRACK_FRACTION = 0.15             # R1: the print's gauge drop within 15 % of it
 TRACK_FLOOR_G = 20.0              # ... or 20 g, whichever is larger (the gauge moves in 10 g steps)
 BAND_FRACTION = 0.15              # R2: gauge back within 15 % of the tray of Spoolman (2a's disagreement band)
 OUTSIDE_WRITE_G = 1.0             # R3: Spoolman moved more than this without a write of ours
+R2_STABLE_FRACTION = 0.5          # R2: a charge above half of Spoolman's remaining also needs a stable run (Decide 2)
 
 
 def evaluate(rec, now_iso, gauge_g, spoolman_g, tray_uuid, tray_weight=1000.0):
@@ -189,16 +192,17 @@ def evaluate(rec, now_iso, gauge_g, spoolman_g, tray_uuid, tray_weight=1000.0):
     if gauge_g is None:
         return None
     same_tray = not rec.get("tray_uuid") or not tray_uuid or tray_uuid == rec["tray_uuid"]
+    runs = rec.get("readings") or []
     if same_tray and abs(float(gauge_g) - float(spoolman_g)) <= BAND_FRACTION * float(tray_weight):
         if float(spoolman_g) - owed <= 0:
             return None                                   # never resolve to 0: R1 or R3 must settle it
+        # #173 gate (Decide 2): a charge above half of what Spoolman holds is destructive-size, so the in-band
+        # reading needs the second signal: the same stable run of idle readings R1 uses.
+        if owed > R2_STABLE_FRACTION * float(spoolman_g) and not _stable(runs, gauge_g):
+            return None
         return {"rule": "R2", "set_remaining_g": None, "charge_g": owed, "dropped_owed_g": 0.0,
                 "why": f"gauge {gauge_g} g is back within the band of Spoolman {spoolman_g} g"}
-    runs = rec.get("readings") or []
-    if (same_tray and tray_uuid and float(gauge_g) > 0 and rec.get("tracked")
-            and len(runs) >= READINGS_MIN and _seconds(runs[0][0], runs[-1][0]) >= READING_SPAN_S
-            and max(r[1] for r in runs) - min(r[1] for r in runs) <= READING_STEP_G
-            and abs(float(gauge_g) - runs[-1][1]) <= READING_STEP_G):
+    if same_tray and tray_uuid and float(gauge_g) > 0 and rec.get("tracked") and _stable(runs, gauge_g):
         return {"rule": "R1", "set_remaining_g": round(float(runs[-1][1]), 1), "charge_g": 0.0,
                 "dropped_owed_g": owed,
                 "why": f"{len(runs)} idle readings over {_seconds(runs[0][0], runs[-1][0]) / 60:.0f} min agree at "
@@ -218,11 +222,27 @@ def waiting_on(rec) -> str:
             f"{READING_SPAN_S / 60:.0f} min; a weigh settles it now")
 
 
+def _stable(runs, gauge_g) -> bool:
+    """At least 3 idle readings 10+ min apart, spanning 30+ min, within one gauge step, and the gauge still there."""
+    return (len(runs) >= READINGS_MIN and _seconds(runs[0][0], runs[-1][0]) >= READING_SPAN_S
+            and max(r[1] for r in runs) - min(r[1] for r in runs) <= READING_STEP_G
+            and abs(float(gauge_g) - runs[-1][1]) <= READING_STEP_G)
+
+
 def _seconds(a_iso, b_iso) -> float:
     import datetime
     return (datetime.datetime.fromisoformat(b_iso) - datetime.datetime.fromisoformat(a_iso)).total_seconds()
 
 
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def _valid(rec) -> bool:
+    """A record every later step can use without raising (#171 gate: a non-number would raise inside the writes)."""
     return (isinstance(rec, dict) and isinstance(rec.get("owed"), list) and isinstance(rec.get("reasons"), list)
-            and all(isinstance(o, dict) and "g" in o and "job" in o for o in rec["owed"]))
+            and all(isinstance(o, dict) and "job" in o and _number(o.get("g")) for o in rec["owed"])
+            and all(rec.get(f) is None or _number(rec.get(f)) for f in ("gauge_g", "spoolman_g"))
+            and isinstance(rec.get("readings", []), list)
+            and all(isinstance(r, list) and len(r) == 2 and isinstance(r[0], str) and _number(r[1])
+                    for r in rec.get("readings", [])))
