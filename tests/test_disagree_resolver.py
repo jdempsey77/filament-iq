@@ -307,8 +307,8 @@ def test_r2_a_charge_of_half_or_less_needs_one_reading(tmp_path):
 
 def test_a_record_with_bad_readings_is_dropped(tmp_path):
     import json
-    good = {"owed": [], "reasons": [], "readings": [[_iso(0), 400.0]], "tracked": None}
-    bad = {"owed": [], "reasons": [], "readings": [[_iso(0), "four hundred"]]}
+    good = {"spool_id": 99, "owed": [], "reasons": [], "readings": [[_iso(0), 400.0]], "tracked": None}
+    bad = {"spool_id": 98, "owed": [], "reasons": [], "readings": [[_iso(0), "four hundred"]]}
     (tmp_path / "d.json").write_text(json.dumps({"98": bad, "99": good}))
     led = DisagreeLedger(tmp_path / "d.json")
     assert list(led.records()) == ["99"] and led.dropped == ["98"]
@@ -335,3 +335,53 @@ def test_a_swap_charge_is_ours_not_a_weigh(tmp_path):
     app._do_finish("finish")
     assert any("SPOOL_SWAP_DETECTED" in m for m, _ in app._log_calls)
     assert app._disagree_ledger().get(99)["spoolman_g"] == 0.0
+
+
+# ── #173 re-gate: the tick keeps the reconcile's gauge guards ─────────
+
+def _guard_weight_reconcile_off(app):
+    app._weight_reconcile_enabled = False
+
+
+def _guard_ran_out(app):
+    app._state_map["input_boolean.ams_slot_1_ran_out"] = "on"
+
+
+def _guard_stuck(app):
+    app._gauge_stuck_path = app._disagree_path.parent / "gauge_stuck.json"
+    app._mark_gauge_stuck(1, 99)              # marked at today's reading, which doesn't move in _usage
+
+
+def _guard_remain_disabled(app):
+    app._state_map[f"{app._tray_entity_by_slot[1]}::remain_enabled"] = False
+
+
+@pytest.mark.parametrize("guard", [_guard_weight_reconcile_off, _guard_ran_out, _guard_stuck, _guard_remain_disabled])
+def test_the_tick_never_uses_a_gauge_the_reconcile_would_not(tmp_path, guard):
+    app, rec, _ = _usage(tmp_path)              # R1 would resolve after 4 ticks (the test above)
+    guard(app)
+    _ticks(app, 4)
+    assert rec.patch_calls == [] and rec.use_count == 0
+    assert app._disagree_ledger().get(99) is not None
+    assert not app._disagree_ledger().get(99).get("readings")
+
+
+@pytest.mark.parametrize("guard", [_guard_weight_reconcile_off, _guard_ran_out, _guard_stuck, _guard_remain_disabled])
+def test_a_guarded_gauge_still_lets_a_weigh_settle_it(tmp_path, guard):
+    app, rec, state = _usage(tmp_path)
+    guard(app)
+    state["remaining"] = 436.0                  # print-ops weigh: R3 uses no gauge
+    _ticks(app, 1)
+    assert app._disagree_ledger().get(99) is None and rec.patch_calls == []
+
+
+def test_a_finish_that_stops_early_leaves_no_tracking(tmp_path):
+    app, _, _ = _usage(tmp_path)
+    app._finish_tracking = {99: (1, 10.0, 11.07)}
+
+    def _boom(status):
+        raise RuntimeError("stopped part way")
+    app._do_finish_phases = _boom
+    with pytest.raises(RuntimeError):
+        app._do_finish("finish")
+    assert app._finish_tracking == {}
