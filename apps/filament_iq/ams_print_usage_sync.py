@@ -31,7 +31,9 @@ from collections import OrderedDict
 import hassapi as hass
 
 from .base import FilamentIQBase, build_slot_mappings, TERMINAL_PRINT_STATES
-from .disagree_ledger import DisagreeLedger, REASON_GAUGE, REASON_HELD
+from .disagree_ledger import DisagreeLedger, REASON_GAUGE, REASON_HELD, evaluate as disagree_evaluate
+
+DISAGREE_TICK_S = 600
 
 try:
     from .threemf_parser import (
@@ -155,6 +157,13 @@ FULL_GAUGE_USED_MIN_G = 2.0  # IN-1170 B: a gauge at 100% while Spoolman shows m
 # tag_uid values that indicate non-RFID (no chip or empty)
 EMPTY_TRAY_COLOR = "00000000"   # IN-1497: the colour ha-bambulab reports for a tray with no filament (RGBA, alpha 0)
 _INVALID_TAG_UIDS = frozenset({"", "0000000000000000", "unknown", "unavailable"})
+
+
+def _days_since(iso, now) -> float:
+    try:
+        return (now - datetime.datetime.fromisoformat(str(iso))).total_seconds() / 86400.0
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _tag_uuid(raw) -> str:
@@ -418,6 +427,9 @@ class AmsPrintUsageSync(FilamentIQBase):
         # IN-1572: HA's print status reads "failed" for a user stop too; ha-bambulab tells them apart on the bus.
         self.listen_event(self._on_bambu_lab_event, "bambu_lab_event")
         self._send_held_push_after_restart()   # IN-1573: a push held when AppDaemon stopped
+        # IN-1805 2b-3: open Disagree records resolve by rule; idle gauge readings every 10 min feed R1.
+        self.run_every(self._disagree_tick, self.datetime() + datetime.timedelta(seconds=DISAGREE_TICK_S),
+                       DISAGREE_TICK_S)
 
         # Phase 3: swap detection listeners + rehydration
         if self._lifecycle_phase3:
@@ -667,6 +679,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         from .consumption_engine import SlotInput
         inputs = []
         self._gauge_owed_pending = {}      # IN-1539: {slot: owed plan}, committed only after that slot's write
+        self._finish_tracking = {}         # IN-1805 2b-3: {spool_id: (slot, gauge drop g, slicer g)}
 
         for slot in sorted(trays_used):
             spool_id = self._read_spool_id(slot)
@@ -746,6 +759,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             # path so threemf_used_g (finishing_share) is used instead of the
             # stale RFID delta from a rehydrated start snapshot.
             effective_rfid = is_rfid and threemf_method not in _RUNOUT_SPLIT_METHODS
+            if effective_rfid and start_g is not None and end_g is not None and threemf_used_g:
+                # IN-1805 2b-3: applied after the writes, so a record this print opens counts it too.
+                self._finish_tracking[spool_id] = (slot, start_g - end_g, threemf_used_g)
             if effective_rfid and start_g is not None:
                 # IN-1493: grams already charged while the gauge stood at start_g are inside this delta.
                 # IN-1539: the mark changes only once this slot's Spoolman write succeeds (_commit_gauge_owed_writes).
@@ -864,14 +880,19 @@ class AmsPrintUsageSync(FilamentIQBase):
                         level="WARNING",
                     )
                     # IN-1805 3A: a print on a spool Spoolman already shows at 0 is owed, not dropped.
+                    self._disagree_outside_check(decision.spool_id, _pre_remaining)
                     self._hold_owed(decision, job_key, _pre_remaining)
                     continue
+                self._disagree_outside_check(decision.spool_id, _pre_remaining)
 
             result = self._spoolman_use(decision.spool_id, decision.consumption_g)
             if result:
                 decision.post_write_remaining = float(
                     result.get("remaining_weight", 0)
                 )
+                # IN-1805 2b-3: our own charge, so R3 never reads it as a weigh.
+                self._disagree_ledger().saw_spoolman(decision.spool_id, decision.post_write_remaining,
+                                                     self._now_utc().isoformat())
                 decision.depleted = decision.post_write_remaining <= 0
                 # IN-1575: an RFID tray that still reads filament is not empty, whatever Spoolman says. Keep the
                 # spool bound and located; the deferred RFID reconcile sets Spoolman to the gauge.
@@ -1122,6 +1143,7 @@ class AmsPrintUsageSync(FilamentIQBase):
                 level="INFO",
             )
             self._spoolman_patch(decision.spool_id, {"remaining_weight": 0})
+            self._disagree_ledger().saw_spoolman(decision.spool_id, 0.0, self._now_utc().isoformat())
 
     # ── print history ──────────────────────────────────────────────────
 
@@ -2491,6 +2513,9 @@ class AmsPrintUsageSync(FilamentIQBase):
                 _inp = _input_by_slot.get(d.slot)
                 self._record_gauge_owed(d.slot, d.spool_id, _inp.end_g if _inp else None, d.consumption_g)
         self._apply_runout_zero_overrides(all_decisions)
+        for _sid, (_slot, _drop, _slicer) in (getattr(self, "_finish_tracking", None) or {}).items():
+            self._disagree_note_print(_slot, _sid, _drop, _slicer)
+        self._finish_tracking = {}
 
         # ── FINALIZE ─────────────────────────────────────────────────────
         if self._job_key and failed == 0:
@@ -4176,9 +4201,11 @@ class AmsPrintUsageSync(FilamentIQBase):
             f"delta={delta:.1f}g limit={limit_g}g — no write (the gauge never resets Spoolman, IN-1805)",
             level=level,
         )
+        _uuid = _tag_uuid(self.get_state(entity, attribute="tray_uuid"))
+        self._disagree_try_resolve(slot, spool_id, rfid_weight_g, spoolman_weight_g, _uuid, tray_weight)
         if delta > limit_g:
             self._note_disagree(spool_id, REASON_GAUGE, slot=slot, gauge_g=rfid_weight_g, spoolman_g=spoolman_weight_g,
-                                tray_uuid=_tag_uuid(self.get_state(entity, attribute="tray_uuid")))
+                                tray_uuid=_uuid)
 
     # IN-1805 2b-2 (two-signal rule; #170 gate follow-up): a seed sets a weight from the gauge, so one reading is not
     # enough. Two readings of the same spool, still never charged, at least SEED_MIN_APART_S apart and within one gauge
@@ -4296,6 +4323,91 @@ class AmsPrintUsageSync(FilamentIQBase):
                  f"spoolman_g={rec['spoolman_g']} owed_g={self._disagree_ledger().owed_g(spool_id):.2f}",
                  level="WARNING" if opened else "INFO")
         self._disagree_check_egregious(rec, slot)
+
+    # ── IN-1805 2b-3: the automatic resolver (Jerry 12-15 21:17: no human tap) ──
+
+    def _disagree_note_print(self, slot, spool_id, drop_g, slicer_g) -> None:
+        led = self._disagree_ledger()
+        if led.get(spool_id) is None:
+            return
+        ok = led.note_print(spool_id, self._now_utc().isoformat(), drop_g, slicer_g)
+        self._ledger_saved(f"slot={slot} spool_id={spool_id}")
+        self.log(f"DISAGREE_PRINT_{'TRACKED' if ok else 'NOT_TRACKED'} slot={slot} spool_id={spool_id} "
+                 f"gauge_drop_g={drop_g:.1f} slicer_g={slicer_g:.2f}", level="INFO")
+
+    def _disagree_outside_check(self, spool_id, spoolman_now) -> None:
+        """R3 before a write of ours: Spoolman moved without us (a weigh or an edit) while the record was open."""
+        rec = self._disagree_ledger().get(spool_id)
+        if rec is None or spoolman_now is None:
+            return
+        verdict = disagree_evaluate(rec, self._now_utc().isoformat(), gauge_g=None, spoolman_g=spoolman_now,
+                                    tray_uuid="", tray_weight=1000.0)
+        if verdict and verdict["rule"] == "R3":
+            self._disagree_apply(rec.get("slot"), spool_id, verdict)
+
+    def _disagree_try_resolve(self, slot, spool_id, gauge_g, spoolman_g, tray_uuid, tray_weight) -> None:
+        rec = self._disagree_ledger().get(spool_id)
+        if rec is None:
+            return
+        verdict = disagree_evaluate(rec, self._now_utc().isoformat(), gauge_g=gauge_g, spoolman_g=spoolman_g,
+                                    tray_uuid=tray_uuid, tray_weight=tray_weight)
+        if verdict:
+            self._disagree_apply(slot, spool_id, verdict)
+
+    def _disagree_apply(self, slot, spool_id, verdict) -> bool:
+        """Apply one rule's verdict, then close the record. A write that fails keeps the record for the next tick.
+        Never sets remaining to 0 (evaluate() never asks it to)."""
+        rule, what = verdict["rule"], f"slot={slot} spool_id={spool_id}"
+        if self.dry_run:
+            self.log(f"DISAGREE_RESOLVE_DRYRUN rule={rule} {what} — {verdict['why']}", level="INFO")
+            return False
+        if verdict.get("set_remaining_g") is not None:
+            if self._spoolman_patch(spool_id, {"remaining_weight": verdict["set_remaining_g"]}) is None:
+                self.log(f"DISAGREE_RESOLVE_FAILED rule={rule} {what} write=remaining", level="WARNING")
+                return False
+        if verdict.get("charge_g", 0) > 0:
+            if not self._spoolman_use(spool_id, verdict["charge_g"]):
+                self.log(f"DISAGREE_RESOLVE_FAILED rule={rule} {what} write=use", level="WARNING")
+                return False
+        rec = self._disagree_ledger().close(spool_id) or {}
+        self._ledger_saved(what)
+        self.log(
+            f"DISAGREE_RESOLVED rule={rule} {what} set_remaining_g={verdict.get('set_remaining_g')} "
+            f"charged_g={verdict.get('charge_g', 0):.2f} dropped_owed_g={verdict.get('dropped_owed_g', 0):.2f} "
+            f"since={rec.get('since')} reasons={','.join(rec.get('reasons', []))} — {verdict['why']}",
+            level="WARNING",
+        )
+        return True
+
+    def _disagree_tick(self, kwargs=None) -> None:
+        """Every 10 min while idle: an idle gauge reading for each open record whose spool sits in its slot (same
+        tray), then the rules. A spool out of the AMS waits until it is seen again (the record is the spool's)."""
+        if self._print_active or str(self.get_state(self._print_active_entity) or "").lower() == "on":
+            return
+        led = self._disagree_ledger()
+        now = self._now_utc()
+        for key, rec in list(led.records().items()):
+            spool_id, slot = int(key), rec.get("slot")
+            try:
+                if slot is None or self._read_spool_id(slot) != spool_id:
+                    continue
+                gauge_g, tray_weight, uuid = None, self._tray_weight_g(slot), self._slot_tray_uuid(slot)
+                if self._is_rfid_slot(slot):
+                    remain = self._gauge_remain(slot)
+                    if remain is not None and 0 <= remain <= 100:
+                        gauge_g = round(remain / 100.0 * tray_weight, 1)
+                        led.add_reading(spool_id, now.isoformat(), gauge_g, uuid)
+                fetched = self._spoolman_get(f"/api/v1/spool/{spool_id}")
+                if fetched is None:
+                    continue
+                self._disagree_try_resolve(slot, spool_id, gauge_g, float(fetched.get("remaining_weight", 0)),
+                                           uuid, tray_weight)
+                rec = led.get(spool_id)
+                if rec is not None and _days_since(rec.get("since"), now) >= 7:
+                    self.log(f"DISAGREE_OPEN_LONG slot={slot} spool_id={spool_id} since={rec.get('since')} "
+                             f"readings={len(rec.get('readings', []))} tracked={rec.get('tracked')}", level="INFO")
+            except Exception as exc:                  # one record never stops the others
+                self.log(f"DISAGREE_TICK_ERROR spool_id={spool_id} error={exc}", level="WARNING")
 
     def _hold_owed(self, decision, job_key, spoolman_g) -> None:
         """IN-1805 3A: grams a print used on a spool Spoolman shows at 0 are held against its record, not dropped and
