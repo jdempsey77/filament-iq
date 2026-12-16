@@ -146,6 +146,8 @@ def _label_skip_reason(skip_reason):
 TRAY_WEIGHT_MIN_G = 50.0    # Bambu AMS Lite spools are 250g; 50g gives safe headroom
 TRAY_WEIGHT_MAX_G = 2000.0  # Largest Bambu spool is 1000g; 2000g catches factory/clone errors
 RECONCILE_MIN_DELTA_G = 5.0 # remain% is integer 0-100; on 1000g spool, resolution = 10g
+# IN-1805 2a: a gauge-vs-Spoolman gap over this share of the tray weight (150 g on 1 kg) is a disagreement
+RFID_DISAGREE_FRACTION = 0.15
 FULL_GAUGE_USED_MIN_G = 2.0  # IN-1170 B: a gauge at 100% while Spoolman shows more used than this is stuck
 
 # tag_uid values that indicate non-RFID (no chip or empty)
@@ -4123,26 +4125,32 @@ class AmsPrintUsageSync(FilamentIQBase):
                 level="WARNING",
             )
             return
-        if self.dry_run:
-            self.log(
-                f"RFID_WEIGHT_RECONCILE_DRYRUN slot={slot} spool_id={spool_id} "
-                f"rfid={rfid_weight_g}g spoolman_was={spoolman_weight_g}g",
-                level="INFO",
-            )
+        # IN-1805 2a (Jerry 12-15, "1A"): the gauge no longer resets Spoolman. One gauge reading rose 80 g on the same
+        # tag (scenario 14) and settled 90 g low on noise (16), and each was written as the truth. The gap is only
+        # reported now: within RFID_DISAGREE_FRACTION of the tray it is a diff line; beyond it, a disagreement that
+        # 2b turns into the slot's Disagree state. The one write left: a spool Spoolman has never charged (used 0) is
+        # seeded from the gauge once, as 1A keeps; after that its used weight is non-zero and it is only compared.
+        if used_g == 0:
+            self._seed_rfid_weight(slot, spool_id, rfid_weight_g, spoolman_weight_g)
             return
-        result = self._spoolman_patch(spool_id, {"remaining_weight": rfid_weight_g})
-        if result is None:
-            self.log(
-                f"RFID_WEIGHT_RECONCILE_FAILED slot={slot} spool_id={spool_id} "
-                f"rfid={rfid_weight_g}g",
-                level="WARNING",
-            )
+        limit_g = round(RFID_DISAGREE_FRACTION * tray_weight, 1)
+        word, level = ("RFID_WEIGHT_DISAGREE", "WARNING") if delta > limit_g else ("RFID_WEIGHT_GAUGE_DIFF", "INFO")
+        self.log(
+            f"{word} slot={slot} spool_id={spool_id} rfid={rfid_weight_g}g spoolman={spoolman_weight_g}g "
+            f"delta={delta:.1f}g limit={limit_g}g — no write (the gauge never resets Spoolman, IN-1805)",
+            level=level,
+        )
+
+    def _seed_rfid_weight(self, slot, spool_id, rfid_weight_g, spoolman_weight_g):
+        """IN-1805 2a: the first weight of a never-charged RFID spool comes from its gauge (one PATCH)."""
+        what = f"slot={slot} spool_id={spool_id} rfid={rfid_weight_g}g spoolman_was={spoolman_weight_g}g"
+        if self.dry_run:
+            self.log(f"RFID_WEIGHT_SEED_DRYRUN {what}", level="INFO")
+            return
+        if self._spoolman_patch(spool_id, {"remaining_weight": rfid_weight_g}) is None:
+            self.log(f"RFID_WEIGHT_SEED_FAILED {what}", level="WARNING")
         else:
-            self.log(
-                f"RFID_WEIGHT_RECONCILED slot={slot} spool_id={spool_id} "
-                f"rfid={rfid_weight_g}g spoolman_was={spoolman_weight_g}g",
-                level="INFO",
-            )
+            self.log(f"RFID_WEIGHT_SEEDED {what} — a spool with nothing used yet takes the gauge once", level="INFO")
 
     def _spoolman_use(self, spool_id, use_weight_g):
         """PUT /api/v1/spool/{id}/use — returns updated spool dict or None on failure."""
