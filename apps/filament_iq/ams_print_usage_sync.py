@@ -4258,6 +4258,8 @@ class AmsPrintUsageSync(FilamentIQBase):
         sid = rec["spool_id"]
         self.log(f"DISAGREE_EGREGIOUS slot={slot} spool_id={sid} gauge_g={gauge} spoolman_g={sm} gap_g={gap:.1f} "
                  f"limit_g={limit}", level="WARNING")
+        if not self.fiq_enabled():
+            return          # #171 re-gate: paused, fiq_notify sends nothing; the push goes once the pause ends
         try:
             self.fiq_notify(
                 f"Weigh spool #{sid}",

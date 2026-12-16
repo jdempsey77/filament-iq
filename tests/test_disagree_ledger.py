@@ -76,7 +76,7 @@ def test_a_bad_file_reads_as_no_records(tmp_path, raw):
 ])
 def test_a_record_with_a_non_number_is_dropped_and_named(tmp_path, rec):
     # #171 gate: a non-number would raise later, inside _execute_writes, and stop the other slots' charges
-    good = {"owed": [{"job": "b", "g": 5.0}], "reasons": [], "gauge_g": 400.0, "spoolman_g": None}
+    good = {"spool_id": 99, "owed": [{"job": "b", "g": 5.0}], "reasons": [], "gauge_g": 400.0, "spoolman_g": None}
     (tmp_path / "d.json").write_text(json.dumps({"98": rec, "99": good}))
     led = DisagreeLedger(tmp_path / "d.json")
     assert list(led.records()) == ["99"] and led.owed_g(99) == 5.0
@@ -228,6 +228,27 @@ def test_an_egregious_gap_sends_one_push_naming_the_weigh(tmp_path):
     assert alerts[0].get("service") != "persistent_notification/create"          # a push, not a bell
     assert app._disagree_ledger().get(99)["pushed"]
     assert _has_log(app, "DISAGREE_EGREGIOUS slot=1 spool_id=99")
+
+
+def test_a_push_suppressed_while_paused_is_sent_after_the_pause(tmp_path):
+    # #171 re-gate: paused, fiq_notify sends nothing, so the record must not be marked as pushed
+    app = _reconcile_app(slot=1, spool_id=99, remain=10, tray_weight=1000, spoolman_remaining=800.0)   # 700 g apart
+    app._disagree_path = tmp_path / "disagree.json"
+    app._state_map["input_boolean.filament_iq_enabled"] = "off"
+    app._reconcile_rfid_weight_slot(1)
+    r = app._disagree_ledger().get(99)
+    assert _alerts(app) == [] and (r is None or not r.get("pushed"))
+    app._state_map["input_boolean.filament_iq_enabled"] = "on"
+    app._reconcile_rfid_weight_slot(1)
+    assert len(_alerts(app)) == 1 and app._disagree_ledger().get(99)["pushed"]
+
+
+def test_a_record_without_a_spool_id_is_dropped(tmp_path):
+    # #171 re-gate: rec["spool_id"] is read inside _execute_writes
+    (tmp_path / "d.json").write_text(json.dumps({"98": {"owed": [], "reasons": []},
+                                                 "99": {"spool_id": 99, "owed": [], "reasons": []}}))
+    led = DisagreeLedger(tmp_path / "d.json")
+    assert list(led.records()) == ["99"] and led.dropped == ["98"]
 
 
 def test_the_push_is_not_repeated_after_a_restart(tmp_path):
