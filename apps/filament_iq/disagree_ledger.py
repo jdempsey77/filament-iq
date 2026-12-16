@@ -202,7 +202,10 @@ def evaluate(rec, now_iso, gauge_g, spoolman_g, tray_uuid, tray_weight=1000.0):
             return None
         return {"rule": "R2", "set_remaining_g": None, "charge_g": owed, "dropped_owed_g": 0.0,
                 "why": f"gauge {gauge_g} g is back within the band of Spoolman {spoolman_g} g"}
-    if same_tray and tray_uuid and float(gauge_g) > 0 and rec.get("tracked") and _stable(runs, gauge_g):
+    # Never resolve to 0 (#173 round 3): a stored 0 g reading sits within one step of a gauge at 1 %, so every
+    # reading in the run, not only the gauge now, must be above 0.
+    if (same_tray and tray_uuid and float(gauge_g) > 0 and rec.get("tracked") and _stable(runs, gauge_g)
+            and min(r[1] for r in runs) > 0):
         return {"rule": "R1", "set_remaining_g": round(float(runs[-1][1]), 1), "charge_g": 0.0,
                 "dropped_owed_g": owed,
                 "why": f"{len(runs)} idle readings over {_seconds(runs[0][0], runs[-1][0]) / 60:.0f} min agree at "

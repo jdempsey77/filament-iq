@@ -4495,7 +4495,9 @@ class AmsPrintUsageSync(FilamentIQBase):
                 self._disagree_try_resolve(slot, spool_id, gauge_g, float(fetched.get("remaining_weight", 0)),
                                            uuid, tray_weight)
                 rec = led.get(spool_id)
-                if rec is not None and _days_since(rec.get("since"), now) >= 7:
+                long_logged = self.__dict__.setdefault("_disagree_long_logged", set())
+                if rec is not None and _days_since(rec.get("since"), now) >= 7 and spool_id not in long_logged:
+                    long_logged.add(spool_id)       # #173 round 3: one informational line per record per run, not per tick
                     self.log(f"DISAGREE_OPEN_LONG slot={slot} spool_id={spool_id} since={rec.get('since')} "
                              f"readings={len(rec.get('readings', []))} tracked={rec.get('tracked')}", level="INFO")
             except Exception as exc:                  # one record never stops the others
