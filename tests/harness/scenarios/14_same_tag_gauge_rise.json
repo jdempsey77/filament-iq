@@ -20,6 +20,5 @@
   "no_write": {"99": ["use", "remaining", "location", "archived"]},
   "alerts": [],
   "tolerance_g": 0.5
- },
- "xfail": {"reason": "#168 holds (SPOOL_SWAP_IGNORED reason=same_tray_uuid, 0 g charged), but 60 s after the print the deferred RFID-wins weight reconcile (_reconcile_rfid_weight_slot in ams_print_usage_sync.py) PATCHes remaining_weight 340 -> 420 g from the one risen gauge reading: 'RFID_WEIGHT_RECONCILED slot=1 spool_id=99 rfid=420.0g spoolman_was=340.0g'", "in": "IN-1804"}
+ }
 }

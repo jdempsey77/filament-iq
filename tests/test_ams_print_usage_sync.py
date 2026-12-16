@@ -1064,15 +1064,13 @@ def _reconcile_app(slot=4, spool_id=10, remain=39, tray_weight=1000,
     return app
 
 
-def test_rfid_weight_reconcile_corrects_drift():
-    """RFID says 390g, Spoolman says 500g → PATCH called with 390g (downward correction)."""
+def test_rfid_weight_reconcile_never_resets_spoolman_from_the_gauge():
+    """IN-1805 2a (Jerry 1A): RFID says 390g, Spoolman says 500g → nothing written; the gap is logged."""
     app = _reconcile_app(remain=39, tray_weight=1000, spoolman_remaining=500.0)
     app._reconcile_rfid_weights()
-    assert len(app._patch_calls) == 1
-    assert app._patch_calls[0]["spool_id"] == 10
-    assert app._patch_calls[0]["data"] == {"remaining_weight": 390.0}
-    assert _has_log(app, "RFID_WEIGHT_RECONCILED slot=4 spool_id=10")
-    assert _has_log(app, "rfid=390.0g spoolman_was=500.0g")
+    assert app._patch_calls == []
+    assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=390.0g spoolman=500.0g")
+    assert not _has_log(app, "RFID_WEIGHT_RECONCILED")
 
 
 def test_rfid_weight_reconcile_skips_exact_match():
@@ -1127,13 +1125,12 @@ def test_rfid_weight_reconcile_handles_spoolman_failure():
 
 
 def test_rfid_weight_reconcile_respects_dry_run():
-    """dry_run=True → no PATCH called, DRYRUN logged."""
+    """dry_run=True → no PATCH, the same gap line as a live run (IN-1805 2a: the check never writes)."""
     app = _reconcile_app(remain=39, tray_weight=1000, spoolman_remaining=500.0)
     app.dry_run = True
     app._reconcile_rfid_weights()
     assert len(app._patch_calls) == 0
-    assert _has_log(app, "RFID_WEIGHT_RECONCILE_DRYRUN slot=4 spool_id=10")
-    assert _has_log(app, "rfid=390.0g spoolman_was=500.0g")
+    assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=390.0g spoolman=500.0g")
 
 
 def test_rfid_weight_reconcile_skips_zero_tray_weight():
@@ -1224,13 +1221,12 @@ def test_reconcile_skips_slot_when_ran_out_boolean_on():
 
 
 def test_reconcile_proceeds_when_ran_out_boolean_off():
-    """ran_out=off → normal reconcile path proceeds (PATCH fires with RFID value)."""
+    """ran_out=off → the normal check runs (compares, writes nothing: IN-1805 2a)."""
     app = _reconcile_app(remain=39, tray_weight=1000, spoolman_remaining=500.0)
     app._state_map["input_boolean.ams_slot_4_ran_out"] = "off"
     app._reconcile_rfid_weights()
-    assert len(app._patch_calls) == 1
-    assert app._patch_calls[0]["data"] == {"remaining_weight": 390.0}
-    assert _has_log(app, "RFID_WEIGHT_RECONCILED slot=4 spool_id=10")
+    assert app._patch_calls == []
+    assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10")
 
 
 def test_on_print_start_captures_snapshot():
@@ -2376,15 +2372,28 @@ class TestReconcileRfidWeightSlot:
         app._spoolman_get_override = lambda path: {"remaining_weight": 600.0}
         app._reconcile_rfid_weight_slot(1)
         assert not app._patch_calls
-        assert any("DRYRUN" in msg for msg, _ in app._log_calls)
+        assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=1 spool_id=42")
 
-    def test_actual_patch(self):
+    def test_a_gap_over_15_percent_of_the_tray_is_a_disagreement_not_a_write(self):
+        """IN-1805 2a: rfid=500g, Spoolman=700g on a 1000g tray: 200g > 150g → RFID_WEIGHT_DISAGREE, no write."""
         app = self._app_with_rfid(remain=50, tray_weight=1000)
-        # rfid=500g < spoolman=600g -> downward correction, delta=100g > 5g -> patch
-        app._spoolman_get_override = lambda path: {"remaining_weight": 600.0}
+        app._spoolman_get_override = lambda path: {"remaining_weight": 700.0}
         app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
-        assert app._patch_calls[0]["data"]["remaining_weight"] == 500.0
+        assert not app._patch_calls
+        hits = [(m, lvl) for m, lvl in app._log_calls if "RFID_WEIGHT_DISAGREE slot=1 spool_id=42" in m]
+        assert hits and all(lvl == "WARNING" for _, lvl in hits), app._log_calls
+        assert "rfid=500.0g spoolman=700.0g" in hits[0][0]
+
+    @pytest.mark.parametrize("spoolman,word", [(650.0, "RFID_WEIGHT_GAUGE_DIFF"), (650.1, "RFID_WEIGHT_DISAGREE")])
+    def test_the_disagreement_line_is_more_than_15_percent(self, spoolman, word):
+        """150g on a 1000g tray is still within; just over it is a disagreement. Neither writes."""
+        app = self._app_with_rfid(remain=50, tray_weight=1000)
+        app._spoolman_get_override = lambda path: {"remaining_weight": spoolman}
+        app._reconcile_rfid_weight_slot(1)
+        assert not app._patch_calls
+        assert _has_log(app, f"{word} slot=1 spool_id=42")
+        other = {"RFID_WEIGHT_GAUGE_DIFF", "RFID_WEIGHT_DISAGREE"} - {word}
+        assert not _has_log(app, other.pop())
 
     def test_spoolman_fetch_fails(self):
         app = self._app_with_rfid(remain=50, tray_weight=1000)
@@ -2392,23 +2401,20 @@ class TestReconcileRfidWeightSlot:
         app._reconcile_rfid_weight_slot(1)
         assert any("spoolman_fetch_failed" in msg for msg, _ in app._log_calls)
 
-    def test_patch_failure_logged(self):
+    def test_a_gap_within_tolerance_logs_at_info(self):
         app = self._app_with_rfid(remain=50, tray_weight=1000)
-        # rfid=500g < spoolman=600g -> downward, delta=100g -> would patch
         app._spoolman_get_override = lambda path: {"remaining_weight": 600.0}
-        # Override _spoolman_patch to return None (simulating failure)
-        app._spoolman_patch = lambda sid, data: None
         app._reconcile_rfid_weight_slot(1)
-        assert any("RFID_WEIGHT_RECONCILE_FAILED" in msg for msg, _ in app._log_calls)
+        hits = [lvl for m, lvl in app._log_calls if "RFID_WEIGHT_GAUGE_DIFF" in m]
+        assert hits == ["INFO"], app._log_calls
 
     def test_remain_string_converted(self):
         """remain as string '75' gets converted to float."""
         app = self._app_with_rfid(remain="75", tray_weight=1000)
-        # rfid=750g < spoolman=850g -> downward, delta=100g -> patch
         app._spoolman_get_override = lambda path: {"remaining_weight": 850.0}
         app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
-        assert app._patch_calls[0]["data"]["remaining_weight"] == 750.0
+        assert not app._patch_calls
+        assert _has_log(app, "rfid=750.0g spoolman=850.0g")
 
     def test_remain_invalid_string_skips(self):
         app = self._app_with_rfid(remain="banana", tray_weight=1000)
@@ -2455,25 +2461,15 @@ class TestReconcilerHardening:
         # Should have attempted reconciliation (patch or match)
         assert any("RFID_WEIGHT" in msg for msg, _ in app._log_calls)
 
-    # ── Fix 2: directional guard removed — RFID is ground truth ──
+    # ── IN-1805 2a (Jerry 1A): the gauge never resets Spoolman, in either direction ──
 
-    def test_upward_correction_allowed(self):
-        """rfid_weight > spoolman_weight → patch proceeds (RFID is ground truth)."""
-        app = self._app_with_rfid(remain=80, tray_weight=1000)
-        # rfid=800g > spoolman=700g → upward correction allowed
-        app._spoolman_get_override = lambda path: {"remaining_weight": 700.0}
+    @pytest.mark.parametrize("remain,spoolman", [(80, 700.0), (50, 600.0)])
+    def test_no_correction_either_way(self, remain, spoolman):
+        app = self._app_with_rfid(remain=remain, tray_weight=1000)
+        app._spoolman_get_override = lambda path: {"remaining_weight": spoolman}
         app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
-        assert app._patch_calls[0]["data"]["remaining_weight"] == 800.0
-
-    def test_downward_correction_allowed(self):
-        """rfid_weight < spoolman_weight → patch proceeds."""
-        app = self._app_with_rfid(remain=50, tray_weight=1000)
-        # rfid=500g < spoolman=600g → downward correction
-        app._spoolman_get_override = lambda path: {"remaining_weight": 600.0}
-        app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
-        assert app._patch_calls[0]["data"]["remaining_weight"] == 500.0
+        assert not app._patch_calls
+        assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=1 spool_id=42")
 
     # ── Fix 3: tray_weight sanity bounds ──
 
@@ -2494,18 +2490,18 @@ class TestReconcilerHardening:
     def test_tray_weight_at_min_bound_passes(self):
         """tray_weight=50g → passes sanity check."""
         app = self._app_with_rfid(remain=50, tray_weight=50)
-        # rfid=25g < spoolman=30g → downward, delta=5g → patch
         app._spoolman_get_override = lambda path: {"remaining_weight": 30.0}
         app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
+        assert not app._patch_calls and not _has_log(app, "RFID_WEIGHT_SKIP_TRAY_WEIGHT")
+        assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=1")
 
     def test_tray_weight_at_max_bound_passes(self):
         """tray_weight=2000g → passes sanity check."""
         app = self._app_with_rfid(remain=50, tray_weight=2000)
-        # rfid=1000g < spoolman=1100g → downward, delta=100g → patch
         app._spoolman_get_override = lambda path: {"remaining_weight": 1100.0}
         app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
+        assert not app._patch_calls and not _has_log(app, "RFID_WEIGHT_SKIP_TRAY_WEIGHT")
+        assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=1")
 
     # ── Fix 4: minimum delta threshold ──
 
@@ -2524,13 +2520,13 @@ class TestReconcilerHardening:
         app._reconcile_rfid_weight_slot(1)
         assert not app._patch_calls
 
-    def test_delta_above_threshold_patches(self):
-        """rfid=500g, spoolman=510g → delta=10g > 5g, downward → patch."""
+    def test_delta_above_match_threshold_logs_the_gap_only(self):
+        """rfid=500g, spoolman=510g → delta=10g > 5g → a diff line, no write (IN-1805 2a)."""
         app = self._app_with_rfid(remain=50, tray_weight=1000)
         app._spoolman_get_override = lambda path: {"remaining_weight": 510.0}
         app._reconcile_rfid_weight_slot(1)
-        assert len(app._patch_calls) == 1
-        assert app._patch_calls[0]["data"]["remaining_weight"] == 500.0
+        assert not app._patch_calls
+        assert _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=1 spool_id=42 rfid=500.0g spoolman=510.0g")
 
 
 class TestLoadSeenJobKeys:

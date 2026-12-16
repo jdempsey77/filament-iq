@@ -6,6 +6,8 @@ back to the gauge's 1000 g. Gate on 339d5b5: the mark must hold per spool until 
 one reconcile, or the next finish that doesn't use that slot resets it again."""
 import json
 
+import pytest
+
 from filament_iq import consumption_engine
 from filament_iq.consumption_engine import SlotDecision
 from test_ams_print_usage_sync import _has_log, _reconcile_app, _TestableUsageSync
@@ -43,13 +45,13 @@ def test_the_mark_survives_a_restart(tmp_path):
     assert fresh._patch_calls == []
 
 
-def test_a_moving_gauge_clears_the_mark_and_rfid_wins_again(tmp_path):
+def test_a_moving_gauge_clears_the_mark_and_the_check_runs_again(tmp_path):
     app = _stuck_app(tmp_path)
     app._mark_gauge_stuck(4, 10)
     entity = app._tray_entity_by_slot[4]
     app._state_map[f"{entity}::remain"] = 92    # the AMS re-read the tag
     app._reconcile_rfid_weights()
-    assert app._patch_calls and app._patch_calls[0]["data"] == {"remaining_weight": 920.0}
+    assert app._patch_calls == [] and _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=920.0g")   # IN-1805 2a: compared, never written
     assert json.loads((tmp_path / "gauge_stuck.json").read_text()) == {}
     assert _has_log(app, "RFID_GAUGE_STUCK_CLEARED slot=4 spool_id=10")
 
@@ -58,7 +60,7 @@ def test_a_swapped_in_spool_has_no_mark(tmp_path):
     app = _stuck_app(tmp_path, remain=39, spoolman=500.0)
     app._gauge_marks()["98"] = 100.0           # the stuck spool, now out of this slot
     app._reconcile_rfid_weights()              # slot 4 holds spool 10: reconciles normally
-    assert app._patch_calls[0]["data"] == {"remaining_weight": 390.0}
+    assert app._patch_calls == [] and _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=390.0g")   # IN-1805 2a: compared, never written
 
 
 def test_the_finish_marks_spools_whose_gauge_fell_back_to_the_slicer(monkeypatch, tmp_path):
@@ -129,7 +131,7 @@ def test_a_new_spool_with_only_a_purge_used_is_not_marked(tmp_path):
     app = _full_app(tmp_path, spoolman=992.0, used=2.0, initial=994.0)
     app._reconcile_rfid_weights()
     assert app._gauge_marks() == {}
-    assert app._patch_calls and app._patch_calls[0]["data"] == {"remaining_weight": 1000.0}
+    assert app._patch_calls == [] and _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=1000.0g")   # IN-1805 2a: compared, never written
 
 
 def test_a_spool_rfid_wins_just_reset_is_not_marked_until_corrected(tmp_path):
@@ -150,18 +152,18 @@ def test_used_falls_back_to_initial_minus_remaining(tmp_path):
     assert app._patch_calls == [] and app._gauge_marks() == {"10": 100.0}
 
 
-def test_unknown_usage_leaves_rfid_wins_alone(tmp_path):
+def test_unknown_usage_doesnt_mark_the_spool(tmp_path):
     app = _stuck_app(tmp_path, remain=100, spoolman=959.8)   # helper's spool dict has no used/initial weight
     app._reconcile_rfid_weights()
     assert app._gauge_marks() == {}
-    assert app._patch_calls[0]["data"] == {"remaining_weight": 1000.0}
+    assert app._patch_calls == [] and _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=1000.0g")   # IN-1805 2a: compared, never written
 
 
-def test_a_gauge_below_full_still_wins(tmp_path):
+def test_a_gauge_below_full_is_not_marked(tmp_path):
     app = _full_app(tmp_path, spoolman=959.8, used=40.2, remain=99)
     app._reconcile_rfid_weights()
     assert app._gauge_marks() == {}
-    assert app._patch_calls[0]["data"] == {"remaining_weight": 990.0}
+    assert app._patch_calls == [] and _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=990.0g")   # IN-1805 2a: compared, never written
 
 
 def test_the_full_mark_clears_when_the_gauge_moves(tmp_path):
@@ -170,7 +172,7 @@ def test_the_full_mark_clears_when_the_gauge_moves(tmp_path):
     app._state_map[f"{app._tray_entity_by_slot[4]}::remain"] = 95   # the AMS re-read the tag
     app._reconcile_rfid_weights()
     assert app._gauge_marks() == {}
-    assert app._patch_calls[0]["data"] == {"remaining_weight": 950.0}   # RFID wins again
+    assert app._patch_calls == [] and _has_log(app, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=950.0g")   # IN-1805 2a: compared, never written
     assert _has_log(app, "RFID_GAUGE_STUCK_CLEARED slot=4 spool_id=10")
 
 
@@ -192,3 +194,69 @@ def test_dry_run_clearing_a_mark_leaves_the_file_alone(tmp_path):
     app._state_map[f"{app._tray_entity_by_slot[4]}::remain"] = 92
     app._reconcile_rfid_weights()
     assert json.loads((tmp_path / "gauge_stuck.json").read_text()) == {"10": 100.0}
+
+
+# ── IN-1805 2a: the one gauge write left is the seed of a spool Spoolman has never charged ──
+# Jerry's "1A" keeps "new RFID spools are still seeded from the gauge". The post-print check was the only place that
+# did it, so it seeds exactly once: Spoolman shows nothing used (remaining = initial). After that it only compares.
+
+def test_a_never_charged_spool_is_seeded_from_the_gauge(tmp_path):
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
+    app._reconcile_rfid_weights()
+    assert [(c["spool_id"], c["data"]) for c in app._patch_calls] == [(10, {"remaining_weight": 600.0})]
+    assert _has_log(app, "RFID_WEIGHT_SEEDED slot=4 spool_id=10 rfid=600.0g spoolman_was=1000.0g")
+
+
+@pytest.mark.parametrize("used", [10.0, 0.5, None])
+def test_a_charged_or_unknown_spool_is_never_seeded(tmp_path, used):
+    app = _full_app(tmp_path, spoolman=1000.0, used=used, initial=1000.0 if used is not None else None, remain=60)
+    app._reconcile_rfid_weights()
+    assert app._patch_calls == []
+    assert not _has_log(app, "RFID_WEIGHT_SEEDED")
+    assert _has_log(app, "RFID_WEIGHT_DISAGREE slot=4 spool_id=10 rfid=600.0g")
+
+
+def test_a_seed_in_dry_run_writes_nothing(tmp_path):
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
+    app.dry_run = True
+    app._reconcile_rfid_weights()
+    assert app._patch_calls == []
+    assert _has_log(app, "RFID_WEIGHT_SEED_DRYRUN slot=4 spool_id=10 rfid=600.0g")
+
+
+def test_a_failed_seed_is_logged(tmp_path):
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
+    app._spoolman_patch = lambda sid, data: None
+    app._reconcile_rfid_weights()
+    assert _has_log(app, "RFID_WEIGHT_SEED_FAILED slot=4 spool_id=10")
+
+
+def test_a_gauge_reading_zero_never_seeds_a_spool_to_zero(tmp_path):
+    """Gate follow-up on #170: remaining -> 0 is a destructive write (Jerry's '2 yes'); one 0 % reading on a spool
+    nothing was ever charged to is a bad read, not an empty spool. No write; it is reported as a disagreement."""
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=0)
+    app._reconcile_rfid_weights()
+    assert app._patch_calls == []
+    assert not _has_log(app, "RFID_WEIGHT_SEEDED")
+    assert _has_log(app, "RFID_WEIGHT_DISAGREE slot=4 spool_id=10 rfid=0.0g spoolman=1000.0g")
+
+
+def test_a_gauge_above_the_new_spools_weight_never_seeds_upward(tmp_path):
+    """Gate follow-up on #170 at aa137a2d: a never-charged spool sits at its initial weight, so a gauge reading above
+    it (a 750 g spool on a 1000 g tray reading 100 %) is not a seed: no write, the gap is only reported."""
+    app = _full_app(tmp_path, spoolman=750.0, used=0.0, initial=750.0, remain=100)
+    app._reconcile_rfid_weights()
+    assert app._patch_calls == []
+    assert not _has_log(app, "RFID_WEIGHT_SEEDED")
+    assert _has_log(app, "RFID_WEIGHT_DISAGREE slot=4 spool_id=10 rfid=1000.0g spoolman=750.0g")
+
+
+def test_after_the_seed_the_spool_is_only_compared(tmp_path):
+    """Gate follow-up on #170: once seeded, Spoolman shows used above 0 and a later check writes nothing."""
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
+    app._reconcile_rfid_weights()
+    assert [c["data"] for c in app._patch_calls] == [{"remaining_weight": 600.0}]
+    later = _full_app(tmp_path, spoolman=600.0, used=400.0, remain=52)   # what Spoolman shows after the seed
+    later._reconcile_rfid_weights()
+    assert later._patch_calls == []
+    assert _has_log(later, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=520.0g spoolman=600.0g")
