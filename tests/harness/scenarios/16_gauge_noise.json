@@ -29,6 +29,5 @@
   "no_write": {"10": ["remaining", "location", "archived"]},
   "alerts": [],
   "tolerance_g": 0.5
- },
- "xfail": {"reason": "the charge is right (RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK, 30 g by the slicer), but 60 s later _reconcile_rfid_weight_slot (ams_print_usage_sync.py) PATCHes remaining_weight 470 -> 380 g from the last noisy reading: 'RFID_WEIGHT_RECONCILED slot=1 spool_id=10 rfid=380.0g spoolman_was=470.0g'", "in": "IN-1804"}
+ }
 }
