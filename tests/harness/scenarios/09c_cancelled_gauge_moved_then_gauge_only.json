@@ -1,0 +1,20 @@
+{
+ "id": "09c_cancelled_gauge_moved_then_gauge_only",
+ "title": "Cancelled print whose gauge moved, then a print with no 3MF (IN-1805 2c)",
+ "notes": "IN-1805 2c: print A (slicer 140 g) is cancelled at 50% while the gauge moved 85% -> 83% (20 g). Before 2c the gauge won (20 g); now it is charged the slicer x progress (70 g) and the gauge owes the other 50 g at 830 g. Print B has no 3MF, so its gauge delta (830 -> 600 = 230 g) is used, less the 50 g already charged: 180 g. Spoolman ends at the gauge.",
+ "slots": [
+  {"slot": 1, "spool_id": 98, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 85}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "A", "task": "fake_cancel_a", "active_slot": 1, "threemf": [{"used_g": 140.0, "used_m": 46.67, "color": "FFFFFF", "material": "PLA", "filament_id": "GFA01"}]},
+  {"t": 1200, "event": "rfid", "slot": 1, "remain": 83},
+  {"t": 1500, "event": "progress", "pct": 50},
+  {"t": 1600, "event": "end", "status": "cancelled"},
+  {"t": 1700, "event": "idle"},
+  {"t": 3600, "event": "print_start", "label": "B", "task": "fake_gauge_only_b", "active_slot": 1},
+  {"t": 5000, "event": "rfid", "slot": 1, "remain": 70},
+  {"t": 8900, "event": "rfid", "slot": 1, "remain": 60},
+  {"t": 9000, "event": "end", "status": "finish"}
+ ],
+ "expect": {"per_print": {"A": {"98": 70.0}, "B": {"98": 180.0}}, "charged": {"98": 250.0}, "remaining_g": {"98": 600.0}, "not_emptied": [98], "alerts": [], "tolerance_g": 1.0}
+}

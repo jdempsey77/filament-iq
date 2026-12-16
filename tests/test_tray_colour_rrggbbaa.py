@@ -111,9 +111,8 @@ def test_rfid_zero_delta_falls_back_to_the_matched_slicer_grams(tmp_path):
     assert (d.method, d.consumption_g, d.skip_reason) == ("3mf", 3.4, "RFID_DELTA_ZERO_SLICER_FALLBACK")
 
 
-def test_rfid_slicer_fallback_still_needs_the_minimum():
-    # Pins today's behaviour, unchanged by this fix: the fallback only takes a slicer figure of at least
-    # min_consumption_g (2 g), so the 0.32 g of black on 11-12 is still not charged. A non-RFID slot's
-    # slicer figure is exempt from the minimum. Whether RFID should be too is a separate decision.
+def test_rfid_slicer_figure_is_exempt_from_the_minimum():
+    # IN-1805 2c: an RFID tray the 3MF covers is charged its slicer figure like any other, so the minimum no longer
+    # applies to it (a non-RFID slicer figure was already exempt). The 0.32 g of black on 11-12 is now charged.
     d = decide_consumption([_rfid_black(0.32)])[0]
-    assert d.method == "no_evidence" and d.skip_reason.startswith("BELOW_MIN")
+    assert d.method == "3mf" and d.consumption_g == 0.32, d

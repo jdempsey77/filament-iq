@@ -90,6 +90,11 @@ PRINT_HISTORY_DIR = pathlib.Path(_DEFAULT_DATA_DIR) / "print_history"
 CANCEL_WAIT_S = 20   # IN-1572: how long a failed print's push waits for a late stop event
 PRINT_HISTORY_MAX = 50
 
+# IN-1805 2c: the engine's markers on a slicer charge for an RFID slot (consumption_engine._rfid_slicer).
+_RFID_SLICER_REASONS = frozenset({
+    "RFID_SLICER", "RFID_DELTA_ZERO_SLICER_FALLBACK", "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK",
+})
+
 # Notification display labels
 _METHOD_LABELS = {
     "rfid_delta":              "RFID sensor",
@@ -682,6 +687,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._gauge_owed_pending = {}      # IN-1539: {slot: owed plan}, committed only after that slot's write
         self._finish_tracking = {}         # IN-1805 2b-3: {spool_id: (slot, gauge drop g, slicer g)}
 
+        filament_by_slot = self._filament_ids_by_slot(trays_used, spools_cache)
         for slot in sorted(trays_used):
             spool_id = self._read_spool_id(slot)
             if spool_id <= 0 and self._spool_id_snapshot.get(slot, 0) > 0:
@@ -725,13 +731,8 @@ class AmsPrintUsageSync(FilamentIQBase):
             )
             end_g = end_raw if end_raw >= 0 else None
 
-            # 3MF data is always passed through, including for RFID slots.
-            # The consumption engine decides precedence: a credible RFID delta
-            # (>= min_consumption_g) still wins, but when the RFID delta is
-            # zero/below-min the engine falls back to the slicer estimate
-            # (RFID_DELTA_ZERO_SLICER_FALLBACK). The coarse fuel gauge silently
-            # produces zero deltas on sub-resolution prints, so discarding a
-            # valid slicer estimate would lose real consumption.
+            # 3MF data is always passed through, including for RFID slots. IN-1805 2c: where the 3MF covers an
+            # RFID tray the engine charges the slicer grams; the gauge delta counts only for a tray it doesn't.
             threemf_used_g = None
             threemf_method = None
             if slot in threemf_matched_slots:
@@ -771,6 +772,20 @@ class AmsPrintUsageSync(FilamentIQBase):
                     self._gauge_owed_pending[slot] = plan
                     start_g -= plan[1]
 
+            threemf_shared = False
+            if effective_rfid and threemf_used_g is not None and len(trays_used) > 1:
+                mine = filament_by_slot.get(slot)
+                threemf_shared = mine is None or any(
+                    other != slot and fid in (None, mine) for other, fid in filament_by_slot.items()
+                )
+                if threemf_shared:
+                    self.log(
+                        f"RFID_SLICER_SHARED slot={slot} spool_id={spool_id} filament_id={mine} "
+                        "— another tray in this print holds the same filament (or it can't be told), so the 3MF "
+                        "figure isn't this tray's alone; the gauge delta stands",
+                        level="INFO",
+                    )
+
             inputs.append(SlotInput(
                 slot=slot,
                 spool_id=spool_id,
@@ -785,9 +800,23 @@ class AmsPrintUsageSync(FilamentIQBase):
                 empty_age_s=empty_age_s,
                 normal_finish=str(status or "").strip().lower() == "finish",
                 emptied_while_feeding=emptied_while_feeding,
+                threemf_shared=threemf_shared,
             ))
 
         return inputs
+
+    def _filament_ids_by_slot(self, trays_used, spools_cache) -> dict:
+        """IN-1805 2c: {slot: Spoolman filament id of its spool, or None when it can't be read}, for the trays this
+        print used. None counts as shared, so an unreadable spool never lets a slicer figure be charged twice."""
+        out = {}
+        for slot in trays_used:
+            spool_id = self._read_spool_id(slot)
+            if spool_id <= 0:
+                spool_id = self._spool_id_snapshot.get(slot, 0)
+            spool = (spools_cache or {}).get(spool_id) if spool_id > 0 else None
+            fid = ((spool or {}).get("filament") or {}).get("id")
+            out[slot] = fid
+        return out
 
     def _now_utc(self) -> datetime.datetime:
         return datetime.datetime.now(datetime.timezone.utc)
@@ -2359,9 +2388,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                         level="INFO",
                     )
 
-        # IN-1493: a failed or cancelled RFID print whose gauge didn't move is charged its 3MF grams times its last
-        # progress (print 57: 139.25 g at 80%), not 0 g. Added after the runout and swap handling, which stay
-        # success-only.
+        # IN-1493 / IN-1805 2c: a failed or cancelled RFID print is charged its 3MF grams times its last progress
+        # (print 57: 139.25 g at 80%). Added after the runout and swap handling, which stay success-only.
         if status in self._PARTIAL_STATES and not threemf_matched_slots:
             threemf_matched_slots = self._partial_print_matches(spools_cache, status)
 
@@ -2417,6 +2445,14 @@ class AmsPrintUsageSync(FilamentIQBase):
         # delta; the slicer estimate was used instead.
         _input_by_slot = {inp.slot: inp for inp in slot_inputs}
         for d in all_decisions:
+            if d.skip_reason == "RFID_SLICER":
+                _inp = _input_by_slot.get(d.slot)
+                self.log(
+                    f"RFID_SLICER_CHARGED slot={d.slot} spool_id={d.spool_id} slicer_g={d.consumption_g:.1f} "
+                    f"start_g={getattr(_inp, 'start_g', None)} end_g={getattr(_inp, 'end_g', None)} "
+                    "— RFID tray covered by the 3MF: the slicer grams are charged, the gauge is only compared",
+                    level="INFO",
+                )
             if d.skip_reason == "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK":
                 _inp = _input_by_slot.get(d.slot)
                 self.log(
@@ -2515,13 +2551,15 @@ class AmsPrintUsageSync(FilamentIQBase):
         )
         self._report_end_of_print_empties(all_decisions, slot_inputs, status)
         self._commit_gauge_owed_writes(all_decisions)
-        # IN-1493: a slicer charge the gauge didn't show is owed by the gauge; the next delta from that reading has it.
+        # IN-1493 / IN-1805 2c: the part of a slicer charge the gauge didn't show is owed by the gauge; a later
+        # gauge-only delta from that reading has it inside, so it comes off once.
         for d in all_decisions:
-            if d.skip_reason == "RFID_DELTA_ZERO_SLICER_FALLBACK" and (
-                d.post_write_remaining is not None or self.dry_run
-            ):
+            if d.skip_reason in _RFID_SLICER_REASONS and (d.post_write_remaining is not None or self.dry_run):
                 _inp = _input_by_slot.get(d.slot)
-                self._record_gauge_owed(d.slot, d.spool_id, _inp.end_g if _inp else None, d.consumption_g)
+                if _inp is None or _inp.end_g is None or _inp.end_g <= 0:
+                    continue
+                _shown = max(0.0, _inp.start_g - _inp.end_g) if _inp.start_g is not None else 0.0
+                self._record_gauge_owed(d.slot, d.spool_id, _inp.end_g, round(d.consumption_g - _shown, 2))
         self._apply_runout_zero_overrides(all_decisions)
         for _sid, (_slot, _drop, _slicer) in (getattr(self, "_finish_tracking", None) or {}).items():
             self._disagree_note_print(_slot, _sid, _drop, _slicer)
@@ -4063,7 +4101,7 @@ class AmsPrintUsageSync(FilamentIQBase):
 
     def _partial_print_matches(self, spools_cache, status) -> dict:
         """IN-1493: {slot: (grams, method)} for the RFID slots of a print that stopped part way: its 3MF grams times
-        its last progress. Only used where the gauge did not move (the engine's RFID delta still wins otherwise)."""
+        its last progress. IN-1805 2c: the engine charges these as it charges any slicer figure on an RFID tray."""
         if not (self._threemf_data and self.threemf_enabled):
             return {}
         entity = getattr(self, "_print_progress_entity", None)

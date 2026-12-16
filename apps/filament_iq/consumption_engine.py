@@ -6,12 +6,16 @@ and returns SlotDecision objects. No I/O, no side effects, no AppDaemon.
 
 Decision tree per slot:
 
-  RFID spool:
+  RFID spool (IN-1805 2c, Decide 1a: the slicer wins where the 3MF covers the tray):
     tray_empty OR end_g == 0  → rfid_delta_depleted  (use start_g, confidence=high)
-    end_g available and > 0   → rfid_delta            (use start_g - end_g, confidence=high)
-      delta < min AND 3mf ≥ min → 3mf                 (RFID_DELTA_ZERO_SLICER_FALLBACK:
-                                                        coarse fuel gauge produced no usable
-                                                        delta; trust the slicer estimate)
+    3mf figure (high/medium)  → 3mf                   (use threemf_used_g; skip_reason says what
+                                                        the gauge did: RFID_SLICER, or
+                                                        RFID_DELTA_ZERO_SLICER_FALLBACK when it didn't
+                                                        move, RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK
+                                                        when it dropped far more)
+    3mf figure (low match, or shared with a same-filament tray in a runout chain)
+                              → 3mf only when the gauge didn't move, else rfid_delta
+    no 3mf, end_g > 0         → rfid_delta            (use max(0, start_g - end_g), confidence=high)
     end_g is None, not empty  → no_evidence           (DATA_LOSS: end snapshot unavailable)
 
   Non-RFID spool:
@@ -63,6 +67,9 @@ class SlotInput:
     # IN-1805 2b-2 (two-signal rule): was this slot feeding when its tray went Empty? True / False from the slot's
     # active segments and the tray's last change; None = unknown (no segments after a restart, no empty time).
     emptied_while_feeding: bool | None = None
+    # IN-1805 2c: another tray used in this print holds a spool of the same filament (a runout chain), so the 3MF
+    # figure is that filament's total, not this tray's. The slicer then wins only where the gauge didn't move.
+    threemf_shared: bool = False
 
 
 # 3MF methods set by the runout split: a real runout with a continuation slot.
@@ -170,6 +177,26 @@ def _decide_slot(inp: SlotInput, min_g: float, max_g: float) -> SlotDecision:
 
 
 def _decide_rfid(inp: SlotInput, min_g: float) -> SlotDecision:
+    # The depletion branch stays ahead of the slicer: a tray that ran out while feeding used its whole start reading.
+    # (One that emptied while idle was taken by _emptied_idle; runout splits never reach here.)
+    if inp.start_g is not None and (inp.tray_empty or inp.end_g == 0.0):
+        return SlotDecision(
+            slot=inp.slot,
+            spool_id=inp.spool_id,
+            consumption_g=inp.start_g,
+            method="rfid_delta_depleted",
+            skip_reason=None,
+            confidence="high",
+        )
+
+    gauge_delta = None
+    if inp.start_g is not None and inp.end_g is not None and inp.end_g > 0:
+        gauge_delta = max(0.0, inp.start_g - inp.end_g)
+
+    slicer = _rfid_slicer(inp, gauge_delta, min_g)
+    if slicer is not None:
+        return slicer
+
     if inp.start_g is None:
         return SlotDecision(
             slot=inp.slot,
@@ -180,58 +207,13 @@ def _decide_rfid(inp: SlotInput, min_g: float) -> SlotDecision:
             confidence="none",
         )
 
-    if inp.tray_empty or inp.end_g == 0.0:
+    if gauge_delta is not None:
+        # The gauge alone (a tray the 3MF doesn't cover, or a low-confidence match the gauge contradicts): only a
+        # positive delta counts; BELOW_MIN drops a still gauge. A tag change never gets here (swap detection).
         return SlotDecision(
             slot=inp.slot,
             spool_id=inp.spool_id,
-            consumption_g=inp.start_g,
-            method="rfid_delta_depleted",
-            skip_reason=None,
-            confidence="high",
-        )
-
-    if inp.end_g is not None and inp.end_g > 0:
-        raw_delta = inp.start_g - inp.end_g
-        rfid_consumption = max(0.0, raw_delta)
-        # RFID zero/below-min fallback to 3MF. The fuel gauge is a coarse
-        # integer-percent sensor (~10g resolution on a 1kg spool), so a
-        # sub-resolution print can read an identical start/end and produce a
-        # zero (or below-min) delta. When a valid slicer estimate exists,
-        # trust it instead of discarding a real print as nothing-consumed.
-        if (
-            rfid_consumption < min_g
-            and inp.threemf_used_g is not None
-            and inp.threemf_used_g >= min_g
-        ):
-            return SlotDecision(
-                slot=inp.slot,
-                spool_id=inp.spool_id,
-                consumption_g=inp.threemf_used_g,
-                method="3mf",
-                skip_reason="RFID_DELTA_ZERO_SLICER_FALLBACK",
-                confidence=_threemf_confidence(inp.threemf_method),
-            )
-        # IN-1575: a gauge delta far above a confident slicer figure is a bad start reading, not filament used
-        # (spool 140, 12-08: the tray read 100 % at print start, 450 g thirteen minutes earlier; 1000 - 180 = 820 g
-        # for a 257.6 g print). Same limit as a doubtful depletion. Only a high-confidence match overrides the gauge.
-        if (
-            inp.threemf_used_g is not None
-            and inp.threemf_used_g >= min_g
-            and _threemf_confidence(inp.threemf_method) == "high"
-            and rfid_consumption > depletion_suspect_limit(inp.threemf_used_g)
-        ):
-            return SlotDecision(
-                slot=inp.slot,
-                spool_id=inp.spool_id,
-                consumption_g=inp.threemf_used_g,
-                method="3mf",
-                skip_reason="RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK",
-                confidence=_threemf_confidence(inp.threemf_method),
-            )
-        return SlotDecision(
-            slot=inp.slot,
-            spool_id=inp.spool_id,
-            consumption_g=rfid_consumption,
+            consumption_g=gauge_delta,
             method="rfid_delta",
             skip_reason=None,
             confidence="high",
@@ -244,6 +226,36 @@ def _decide_rfid(inp: SlotInput, min_g: float) -> SlotDecision:
         method="no_evidence",
         skip_reason="DATA_LOSS: end_g unavailable and tray not empty",
         confidence="none",
+    )
+
+
+def _rfid_slicer(inp: SlotInput, gauge_delta: float | None, min_g: float) -> SlotDecision | None:
+    """IN-1805 2c (Decide 1a): an RFID slot the 3MF covers is charged the slicer grams (x progress on a partial
+    print, applied upstream). The skip_reason says what the gauge did, for the caller's logs and marks:
+      RFID_DELTA_ZERO_SLICER_FALLBACK        the gauge didn't move (IN-1170 stuck mark, IN-1493 owed grams)
+      RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK the gauge dropped far more than the slicer (IN-1575: a bad start reading)
+      RFID_SLICER                            anything else
+    A low-confidence match may be the wrong tray, and a shared figure (threemf_shared) is more than this tray used,
+    so in both a gauge that moved still wins (None)."""
+    if inp.threemf_used_g is None or inp.threemf_used_g <= 0:
+        return None
+    still = gauge_delta is None or gauge_delta < min_g
+    confidence = _threemf_confidence(inp.threemf_method)
+    if (confidence == "low" or inp.threemf_shared) and not still:
+        return None
+    if gauge_delta is not None and gauge_delta < min_g:
+        reason = "RFID_DELTA_ZERO_SLICER_FALLBACK"
+    elif gauge_delta is not None and gauge_delta > depletion_suspect_limit(inp.threemf_used_g):
+        reason = "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK"
+    else:
+        reason = "RFID_SLICER"
+    return SlotDecision(
+        slot=inp.slot,
+        spool_id=inp.spool_id,
+        consumption_g=inp.threemf_used_g,
+        method="3mf",
+        skip_reason=reason,
+        confidence=confidence,
     )
 
 
