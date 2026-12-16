@@ -68,6 +68,21 @@ def test_a_bad_file_reads_as_no_records(tmp_path, raw):
     assert DisagreeLedger(tmp_path / "d.json").records() == {}
 
 
+@pytest.mark.parametrize("rec", [
+    {"owed": [{"job": "a", "g": "11 g"}], "reasons": []},
+    {"owed": [{"job": "a", "g": True}], "reasons": []},
+    {"owed": [], "reasons": [], "gauge_g": "high"},
+    {"owed": [], "reasons": [], "spoolman_g": [1]},
+])
+def test_a_record_with_a_non_number_is_dropped_and_named(tmp_path, rec):
+    # #171 gate: a non-number would raise later, inside _execute_writes, and stop the other slots' charges
+    good = {"owed": [{"job": "b", "g": 5.0}], "reasons": [], "gauge_g": 400.0, "spoolman_g": None}
+    (tmp_path / "d.json").write_text(json.dumps({"98": rec, "99": good}))
+    led = DisagreeLedger(tmp_path / "d.json")
+    assert list(led.records()) == ["99"] and led.owed_g(99) == 5.0
+    assert led.dropped == ["98"]
+
+
 def test_a_failed_save_is_reported(tmp_path):
     led = DisagreeLedger(tmp_path / "missing-dir" / "d.json")
     led.note(99, REASON_GAUGE, T0)
@@ -143,6 +158,25 @@ def test_dry_run_holds_nothing(tmp_path):
     app._execute_writes([_d()], "job_a")
     assert _has_log(app, "WOULD_PATCH") and not _has_log(app, "USAGE_OWED_HELD")
     assert not (tmp_path / "disagree.json").exists()
+
+
+def test_the_ledger_follows_the_apps_live_dry_run(tmp_path):
+    # #171 gate: the ledger kept the dry_run it was made with, so one made while paused never saved again
+    app, rec = _zero_app(tmp_path)
+    app.dry_run = True
+    app._disagree_ledger()
+    app.dry_run = False
+    app._execute_writes([_d()], "job_a")
+    assert json.loads((tmp_path / "disagree.json").read_text())["99"]["owed"][0]["g"] == 11.07
+
+
+def test_dropped_records_are_logged_once(tmp_path):
+    app, rec = _zero_app(tmp_path)
+    (tmp_path / "disagree.json").write_text(json.dumps({"98": {"owed": [{"job": "a", "g": "x"}], "reasons": []}}))
+    app._execute_writes([_d()], "job_a")
+    app._execute_writes([_d()], "job_b")
+    assert len([m for m, _ in app._log_calls if "DISAGREE_LEDGER_BAD_RECORDS spool_ids=98" in m]) == 1
+    assert rec.use_calls == [] and app._disagree_ledger().owed_g(99) == 22.14     # the rest still runs
 
 
 # ── usage sync: the depletion hold and 2a's disagreement open a record ───
