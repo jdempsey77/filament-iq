@@ -85,3 +85,31 @@ def test_the_tick_republishes_the_readings(tmp_path):
     before = len(app._published)
     app._disagree_tick({})
     assert len(app._published) == before + 1
+
+
+# ── #174 gate follow-ups ─────────────────────────────────────────────
+
+def test_slots_lists_only_spools_still_in_their_slot(tmp_path):
+    # a spool that left the AMS keeps its record (the record is the spool's) but no longer claims its old slot,
+    # and the spool now in that slot is the one the chip shows there
+    app = _app(tmp_path)
+    app._note_disagree(99, REASON_GAUGE, slot=1, gauge_g=420.0, spoolman_g=800.0, tray_uuid="A" * 32)
+    app._note_disagree(55, REASON_GAUGE, slot=1, gauge_g=300.0, spoolman_g=600.0, tray_uuid="B" * 32)
+    app._state_map["input_text.ams_slot_1_spool_id"] = "55"
+    app._publish_disagree()
+    kw = app._published[-1][1]
+    assert kw["state"] == 2 and kw["attributes"]["slots"] == {"1": 55}
+    app._state_map["input_text.ams_slot_1_spool_id"] = "0"
+    app._publish_disagree()
+    assert app._published[-1][1]["attributes"]["slots"] == {}
+
+
+def test_start_up_publishes_the_sensor():
+    # the changelog's promise: the chip has its sensor again after a restart (initialize publishes once)
+    import inspect
+    import filament_iq.ams_print_usage_sync as mod
+    whole = inspect.getsource(mod)                  # the base class wraps initialize, so read it from the module
+    start = whole.index("    def initialize(self")
+    src = whole[start:whole.index("\n    def ", start + 10)]
+    assert "self._publish_disagree()" in src
+    assert src.index("self._publish_disagree()") > src.index("self._disagree_tick")
