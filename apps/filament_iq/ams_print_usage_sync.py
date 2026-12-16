@@ -925,7 +925,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                                                      self._now_utc().isoformat())
                 decision.depleted = decision.post_write_remaining <= 0
                 # IN-1575: an RFID tray that still reads filament is not empty, whatever Spoolman says. Keep the
-                # spool bound and located; the deferred RFID reconcile sets Spoolman to the gauge.
+                # spool bound and located. IN-1805: nothing resets Spoolman to the gauge any more (2a); the hold
+                # opens a Disagree record, and its later prints are held as owed until the record resolves.
                 if decision.depleted and self._is_rfid_slot(decision.slot):
                     _gauge_now = self._read_fuel_gauge(decision.slot)
                     _tray_entity = self._tray_entity_by_slot.get(decision.slot)
@@ -2370,6 +2371,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                 result = self._spoolman_use(spool_id, consumption_g)
                 if result:
                     remaining = float(result.get("remaining_weight", 0))
+                    # #173 gate: our own charge, so R3 never reads it as a weigh.
+                    self._disagree_ledger().saw_spoolman(spool_id, remaining, self._now_utc().isoformat())
                     self.log(
                         f"USAGE_PATCHED slot={slot} spool_id={spool_id} "
                         f"consumption_g={consumption_g:.2f} "
@@ -4279,6 +4282,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         if self._spoolman_patch(spool_id, {"remaining_weight": rfid_weight_g}) is None:
             self.log(f"RFID_WEIGHT_SEED_FAILED {what}", level="WARNING")
         else:
+            self._disagree_ledger().saw_spoolman(spool_id, rfid_weight_g, self._now_utc().isoformat())   # #173 gate
             self.log(f"RFID_WEIGHT_SEEDED {what} — a spool with nothing used yet takes the gauge once", level="INFO")
 
     # ── IN-1805 2b-1: Disagree + owed ledger ─────────────────────────
@@ -4288,6 +4292,11 @@ class AmsPrintUsageSync(FilamentIQBase):
         if led is None:
             led = DisagreeLedger(getattr(self, "_disagree_path", None), dry_run=self.dry_run)
             self._disagree = led
+            led.records()
+            if led.dropped:
+                self.log(f"DISAGREE_LEDGER_BAD_RECORDS spool_ids={','.join(led.dropped)} — unreadable records in "
+                         "disagree.json were left out; the next save writes the file without them", level="WARNING")
+        led.dry_run = bool(self.dry_run)      # #171 gate: the app's live pause state, not the one at creation
         return led
 
     def _slot_tray_uuid(self, slot) -> str:
@@ -4342,10 +4351,24 @@ class AmsPrintUsageSync(FilamentIQBase):
                     for r in recs]
             self.set_state(self.DISAGREE_SENSOR, state=len(rows), attributes={
                 "friendly_name": "Filament IQ Disagree", "icon": "mdi:scale-unbalanced",
-                "records": rows, "slots": {str(r["slot"]): r["spool_id"] for r in rows if r.get("slot") is not None},
+                "records": rows, "slots": self._disagree_slots(rows),
             })
         except Exception as exc:
             self.log(f"DISAGREE_PUBLISH_FAILED error={exc}", level="WARNING")
+
+    def _disagree_slots(self, rows) -> dict:
+        """#174 gate: {slot: spool} only for a record whose spool is the one bound to that slot now. A spool that
+        left the AMS keeps its record but claims no slot, so two records can't fight over one."""
+        out = {}
+        for r in rows:
+            slot = r.get("slot")
+            try:
+                bound = self._read_spool_id(int(slot)) if slot is not None else 0
+            except (TypeError, ValueError):
+                bound = 0
+            if bound > 0 and bound == int(r["spool_id"]):
+                out[str(slot)] = r["spool_id"]
+        return out
 
     def _ledger_saved(self, what) -> None:
         self._publish_disagree()

@@ -285,3 +285,53 @@ def test_our_own_charge_does_not_close_the_record(tmp_path):
     _ticks(app, 1)
     assert app._disagree_ledger().get(99) is not None
     assert not _has_log(app, "rule=R3")
+
+
+# ── #173 gate follow-ups ─────────────────────────────────────────────
+
+def test_r2_a_charge_over_half_of_spoolman_needs_stable_readings(tmp_path):
+    # Decide 2: a charge above half of what Spoolman holds is destructive-size, so one in-band reading isn't enough
+    led = _ledger(tmp_path, spoolman_g=100.0, gauge_g=400.0, owed=0)
+    led.add_owed(99, "job_b", 60.0, _iso(1))
+    assert _ev(led, 20, gauge_g=90.0, spoolman_g=100.0) is None
+    _readings(led, [20, 30, 40, 50], g=90.0)
+    v = _ev(led, 50, gauge_g=90.0, spoolman_g=100.0)
+    assert v["rule"] == "R2" and v["charge_g"] == 60.0
+
+
+def test_r2_a_charge_of_half_or_less_needs_one_reading(tmp_path):
+    led = _ledger(tmp_path, spoolman_g=100.0, gauge_g=400.0, owed=0)
+    led.add_owed(99, "job_b", 50.0, _iso(1))
+    assert _ev(led, 20, gauge_g=90.0, spoolman_g=100.0)["rule"] == "R2"
+
+
+def test_a_record_with_bad_readings_is_dropped(tmp_path):
+    import json
+    good = {"owed": [], "reasons": [], "readings": [[_iso(0), 400.0]], "tracked": None}
+    bad = {"owed": [], "reasons": [], "readings": [[_iso(0), "four hundred"]]}
+    (tmp_path / "d.json").write_text(json.dumps({"98": bad, "99": good}))
+    led = DisagreeLedger(tmp_path / "d.json")
+    assert list(led.records()) == ["99"] and led.dropped == ["98"]
+
+
+def test_a_seed_write_is_ours_not_a_weigh(tmp_path):
+    app, rec, state = _usage(tmp_path, spoolman_g=800.0, remain=42, owed=0.0, tracked=False)
+    app._seed_rfid_weight(1, 99, 420.0, 800.0)
+    assert app._disagree_ledger().get(99)["spoolman_g"] == 420.0
+    state["remaining"] = 420.0
+    _ticks(app, 1)
+    assert not _has_log(app, "rule=R3")
+
+
+def test_a_swap_charge_is_ours_not_a_weigh(tmp_path):
+    app, rec, state = _usage(tmp_path, spoolman_g=297.0, remain=42, owed=0.0, tracked=False)
+    rec.set_use_response(99, remaining=0.0)
+    app._job_key = "swap_job"
+    app._start_snapshot = {1: 297.0}
+    app._spool_id_snapshot = {1: 99}
+    app._start_tray_uuid = {1: "B" * 32}                              # another tag at start: a swap
+    app._trays_used = {1}
+    app._print_active = True
+    app._do_finish("finish")
+    assert any("SPOOL_SWAP_DETECTED" in m for m, _ in app._log_calls)
+    assert app._disagree_ledger().get(99)["spoolman_g"] == 0.0
