@@ -2341,6 +2341,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                 result = self._spoolman_use(spool_id, consumption_g)
                 if result:
                     remaining = float(result.get("remaining_weight", 0))
+                    # #173 gate: our own charge, so R3 never reads it as a weigh.
+                    self._disagree_ledger().saw_spoolman(spool_id, remaining, self._now_utc().isoformat())
                     self.log(
                         f"USAGE_PATCHED slot={slot} spool_id={spool_id} "
                         f"consumption_g={consumption_g:.2f} "
@@ -4241,6 +4243,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         if self._spoolman_patch(spool_id, {"remaining_weight": rfid_weight_g}) is None:
             self.log(f"RFID_WEIGHT_SEED_FAILED {what}", level="WARNING")
         else:
+            self._disagree_ledger().saw_spoolman(spool_id, rfid_weight_g, self._now_utc().isoformat())   # #173 gate
             self.log(f"RFID_WEIGHT_SEEDED {what} — a spool with nothing used yet takes the gauge once", level="INFO")
 
     # ── IN-1805 2b-1: Disagree + owed ledger ─────────────────────────
