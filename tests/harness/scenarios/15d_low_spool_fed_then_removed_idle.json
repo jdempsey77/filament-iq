@@ -1,0 +1,115 @@
+{
+ "id": "15d_low_spool_fed_then_removed_idle",
+ "title": "A nearly finished spool that fed earlier is pulled out while idle (IN-1805 2b-2)",
+ "notes": "As 15c, but white spool 11 has only 50 g (5%) when the print starts. It prints its 10 g first (gauge 4% = 40 g), then blue prints, and at t=1500 Jerry pulls 11 out while blue is feeding. 11 still holds 40 g: its tray went empty while it was idle, so the empty tray is one signal with no activity behind it. 11 is charged its slicer 10 g, left at 40 g, not zeroed, not moved to Empty.",
+ "reconcile": true,
+ "slots": [
+  {
+   "slot": 1,
+   "spool_id": 11,
+   "rfid": true,
+   "material": "PLA",
+   "color": "FFFFFF",
+   "filament_id": "GFA01",
+   "filament_db_id": 102,
+   "remain": 5
+  },
+  {
+   "slot": 3,
+   "spool_id": 12,
+   "rfid": true,
+   "material": "PLA",
+   "color": "0000FF",
+   "filament_id": "GFA02",
+   "filament_db_id": 104,
+   "remain": 80
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "print_start",
+   "label": "142",
+   "task": "fake_fed_then_removed",
+   "active_slot": 1,
+   "threemf": [
+    {
+     "used_g": 10.0,
+     "used_m": 3.3,
+     "color": "FFFFFF",
+     "material": "PLA",
+     "filament_id": "GFA01"
+    },
+    {
+     "used_g": 20.0,
+     "used_m": 6.67,
+     "color": "0000FF",
+     "material": "PLA",
+     "filament_id": "GFA02"
+    }
+   ]
+  },
+  {
+   "t": 600,
+   "event": "rfid",
+   "slot": 1,
+   "remain": 4
+  },
+  {
+   "t": 700,
+   "event": "active_slot",
+   "slot": 3
+  },
+  {
+   "t": 1500,
+   "event": "remove",
+   "slot": 1
+  },
+  {
+   "t": 2000,
+   "event": "rfid",
+   "slot": 3,
+   "remain": 78
+  },
+  {
+   "t": 2100,
+   "event": "progress",
+   "pct": 100
+  },
+  {
+   "t": 2160,
+   "event": "end",
+   "status": "finish"
+  }
+ ],
+ "expect": {
+  "charged": {
+   "11": 10.0,
+   "12": 20.0
+  },
+  "remaining_g": {
+   "11": 40.0,
+   "12": 780.0
+  },
+  "not_emptied": [
+   11,
+   12
+  ],
+  "no_write": {
+   "11": [
+    "remaining",
+    "archived"
+   ],
+   "12": [
+    "remaining",
+    "location",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "disagree",
+   "weigh"
+  ],
+  "tolerance_g": 1.0
+ }
+}

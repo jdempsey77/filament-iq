@@ -1,0 +1,26 @@
+{
+ "id": "15c_fed_then_removed_idle",
+ "title": "A spool that fed earlier in the print is pulled out while idle (IN-1805 2b-2)",
+ "notes": "Two colours: white spool 11 (slot 1, 50% = 500 g) prints its 10 g first, then the print moves to blue spool 12 (slot 3) for 20 g. At t=1500, while blue is printing, Jerry pulls spool 11 out of slot 1; its gauge read 49% (490 g) when he did. 11 did not run out: the tray went empty while another slot was feeding, and it had 490 g on it. Two-signal rule (IN-1805): an empty tray alone is one signal, and 11 was not feeding when it emptied, so there is no activity evidence. 11 is charged its slicer 10 g and nothing more: it is not zeroed, not moved to Empty, and not charged its whole remaining from an end reading of 0.",
+ "reconcile": true,
+ "slots": [
+  {"slot": 1, "spool_id": 11, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 50},
+  {"slot": 3, "spool_id": 12, "rfid": true, "material": "PLA", "color": "0000FF", "filament_id": "GFA02", "filament_db_id": 104, "remain": 80}
+ ],
+ "timeline": [
+  {"t": 0, "event": "print_start", "label": "142", "task": "fake_fed_then_removed", "active_slot": 1, "threemf": [{"used_g": 10.0, "used_m": 3.3, "color": "FFFFFF", "material": "PLA", "filament_id": "GFA01"}, {"used_g": 20.0, "used_m": 6.67, "color": "0000FF", "material": "PLA", "filament_id": "GFA02"}]},
+  {"t": 600, "event": "rfid", "slot": 1, "remain": 49},
+  {"t": 700, "event": "active_slot", "slot": 3},
+  {"t": 1500, "event": "remove", "slot": 1},
+  {"t": 2000, "event": "rfid", "slot": 3, "remain": 78},
+  {"t": 2100, "event": "progress", "pct": 100},
+  {"t": 2160, "event": "end", "status": "finish"}
+ ],
+ "expect": {
+  "charged": {"11": 10.0, "12": 20.0},
+  "not_emptied": [11, 12],
+  "no_write": {"11": ["remaining", "archived"], "12": ["remaining", "location", "archived"]},
+  "alerts_allowed": ["disagree", "weigh"],
+  "tolerance_g": 1.0
+ }
+}

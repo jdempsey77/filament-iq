@@ -3109,8 +3109,9 @@ class TestAmsRfidReconcile(unittest.TestCase):
         self.assertEqual(len(empty_patches), 0,
                          f"spool {prev_id} with remaining>0 must NOT be moved to {LOCATION_EMPTY}")
 
-    def test_clear_slot_moves_prior_spool_to_empty_when_remaining_zero(self):
-        """Previous spool at slot with remaining_weight == 0 must PATCH to Empty (end-of-life)."""
+    def test_clear_slot_moves_prior_spool_to_shelf_when_remaining_zero(self):
+        """IN-1805 2b-2: a previous spool at the slot with remaining_weight == 0 leaves to Shelf, not Empty: 0 g alone is
+        one signal (a spool that ran out was moved to Empty by usage sync when its charge reached 0)."""
         slot = 1
         tag = "1D33DD3B00000100"
         prev_id = 41
@@ -3149,10 +3150,10 @@ class TestAmsRfidReconcile(unittest.TestCase):
         shelf_patches = [p for p in sm.patches
                          if p.get("spool_id") == prev_id
                          and p.get("payload", {}).get("location") == LOCATION_NOT_IN_AMS]
-        self.assertGreater(len(empty_patches), 0,
-                           f"spool {prev_id} with remaining==0 must be moved to {LOCATION_EMPTY}")
-        self.assertEqual(len(shelf_patches), 0,
-                         f"spool {prev_id} with remaining==0 must NOT be moved to {LOCATION_NOT_IN_AMS}")
+        self.assertEqual(len(empty_patches), 0,
+                         f"spool {prev_id} with remaining==0 alone must NOT be moved to {LOCATION_EMPTY}")
+        self.assertGreater(len(shelf_patches), 0,
+                           f"spool {prev_id} must still leave the slot, to {LOCATION_NOT_IN_AMS}")
 
 
     # ── HT non-RFID fingerprint / confidence / auto-match tests ──
@@ -4395,8 +4396,10 @@ def test_prev_occupant_moved_to_shelf_when_remaining(slot):
 
 
 @pytest.mark.parametrize("slot", _ALL_SLOTS)
-def test_prev_occupant_moved_to_empty_when_depleted(slot):
-    """Previous occupant remaining_weight == 0 -> moved to Empty."""
+def test_prev_occupant_held_on_shelf_when_zero(slot):
+    """IN-1805 2b-2 (two-signal rule): a previous occupant at remaining 0 is moved to Shelf, never Empty, on that alone.
+    0 g is one signal (harness 15b: a wrong 0 on a spool pulled out while idle). A spool that really ran out was already
+    moved to Empty by usage sync when its charge reached 0 (it fed, and it was charged: two signals)."""
     tag = "AABBCCDD00112233"
     new_spool_id = 21000 + slot
     prev_spool_id = 31000 + slot
@@ -4411,10 +4414,13 @@ def test_prev_occupant_moved_to_empty_when_depleted(slot):
     r._run_reconcile("test")
 
     loc_patches = [p for p in sm.patches if p.get("spool_id") == prev_spool_id and "location" in p.get("payload", {})]
-    assert len(loc_patches) > 0, "depleted previous occupant must be moved"
-    assert loc_patches[-1]["payload"]["location"] == LOCATION_EMPTY, \
-        f"remaining <= 0 must move to Empty; got {loc_patches[-1]['payload']['location']}"
+    assert len(loc_patches) > 0, "the previous occupant must still leave the slot"
+    assert loc_patches[-1]["payload"]["location"] == LOCATION_NOT_IN_AMS, \
+        f"remaining <= 0 alone must not move to Empty; got {loc_patches[-1]['payload']['location']}"
+    assert not [p for p in sm.patches if p.get("spool_id") == prev_spool_id
+                and set(p.get("payload", {})) - {"location"}], "only its location may change"
     logs = [msg for msg, _ in r._log_calls]
+    assert any("PREV_OCCUPANT_EMPTY_HELD" in msg and f"spool_id={prev_spool_id}" in msg for msg in logs)
     assert any("PREV_OCCUPANT_MOVED" in msg and str(prev_spool_id) in msg for msg in logs)
 
 

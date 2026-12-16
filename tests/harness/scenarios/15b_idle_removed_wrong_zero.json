@@ -21,6 +21,5 @@
   "no_write": {"99": ["use", "remaining", "archived"], "12": ["remaining", "location", "archived"]},
   "alerts_allowed": ["disagree", "gauge", "spoolman"],
   "tolerance_g": 1.0
- },
- "xfail": {"reason": "runout_tracker logs 'RUNOUT_DETECTED slot=1 ... spool_id=99' for the idle slot; after the print reconcile takes the empty tray's zero tag/uuid down the non-RFID path ('NONRFID_EMPTY_TRAY_CLEAR slot=1 reason=tray_empty prior_spool_id=99') and _clear_previous_occupant_guarded picks Empty from remaining <= 0 alone: 'PREV_OCCUPANT_MOVED slot=1 spool_id=99 from=AMS1_Slot1 to=Empty remaining=0.0'", "in": "IN-1804"}
+ }
 }
