@@ -239,3 +239,24 @@ def test_a_gauge_reading_zero_never_seeds_a_spool_to_zero(tmp_path):
     assert app._patch_calls == []
     assert not _has_log(app, "RFID_WEIGHT_SEEDED")
     assert _has_log(app, "RFID_WEIGHT_DISAGREE slot=4 spool_id=10 rfid=0.0g spoolman=1000.0g")
+
+
+def test_a_gauge_above_the_new_spools_weight_never_seeds_upward(tmp_path):
+    """Gate follow-up on #170 at aa137a2d: a never-charged spool sits at its initial weight, so a gauge reading above
+    it (a 750 g spool on a 1000 g tray reading 100 %) is not a seed: no write, the gap is only reported."""
+    app = _full_app(tmp_path, spoolman=750.0, used=0.0, initial=750.0, remain=100)
+    app._reconcile_rfid_weights()
+    assert app._patch_calls == []
+    assert not _has_log(app, "RFID_WEIGHT_SEEDED")
+    assert _has_log(app, "RFID_WEIGHT_DISAGREE slot=4 spool_id=10 rfid=1000.0g spoolman=750.0g")
+
+
+def test_after_the_seed_the_spool_is_only_compared(tmp_path):
+    """Gate follow-up on #170: once seeded, Spoolman shows used above 0 and a later check writes nothing."""
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=60)
+    app._reconcile_rfid_weights()
+    assert [c["data"] for c in app._patch_calls] == [{"remaining_weight": 600.0}]
+    later = _full_app(tmp_path, spoolman=600.0, used=400.0, remain=52)   # what Spoolman shows after the seed
+    later._reconcile_rfid_weights()
+    assert later._patch_calls == []
+    assert _has_log(later, "RFID_WEIGHT_GAUGE_DIFF slot=4 spool_id=10 rfid=520.0g spoolman=600.0g")
