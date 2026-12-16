@@ -895,7 +895,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                                                      self._now_utc().isoformat())
                 decision.depleted = decision.post_write_remaining <= 0
                 # IN-1575: an RFID tray that still reads filament is not empty, whatever Spoolman says. Keep the
-                # spool bound and located; the deferred RFID reconcile sets Spoolman to the gauge.
+                # spool bound and located. IN-1805: nothing resets Spoolman to the gauge any more (2a); the hold
+                # opens a Disagree record, and its later prints are held as owed until the record resolves.
                 if decision.depleted and self._is_rfid_slot(decision.slot):
                     _gauge_now = self._read_fuel_gauge(decision.slot)
                     _tray_entity = self._tray_entity_by_slot.get(decision.slot)
@@ -4249,6 +4250,11 @@ class AmsPrintUsageSync(FilamentIQBase):
         if led is None:
             led = DisagreeLedger(getattr(self, "_disagree_path", None), dry_run=self.dry_run)
             self._disagree = led
+            led.records()
+            if led.dropped:
+                self.log(f"DISAGREE_LEDGER_BAD_RECORDS spool_ids={','.join(led.dropped)} — unreadable records in "
+                         "disagree.json were left out; the next save writes the file without them", level="WARNING")
+        led.dry_run = bool(self.dry_run)      # #171 gate: the app's live pause state, not the one at creation
         return led
 
     def _slot_tray_uuid(self, slot) -> str:

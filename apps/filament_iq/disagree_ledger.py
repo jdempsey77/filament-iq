@@ -29,6 +29,7 @@ class DisagreeLedger:
         self.dry_run = bool(dry_run)
         self._records = None
         self.save_error = None
+        self.dropped = []          # spool ids of records in the file that failed _valid (the caller logs them)
 
     # ── storage ─────────────────────────────────────────────────────
     def records(self) -> dict:
@@ -39,6 +40,7 @@ class DisagreeLedger:
                     data = json.loads(self.path.read_text())
                     if isinstance(data, dict):
                         self._records = {str(k): v for k, v in data.items() if _valid(v)}
+                        self.dropped = sorted(str(k) for k in data if str(k) not in self._records)
                 except (OSError, ValueError, TypeError):
                     pass
         return self._records
@@ -211,6 +213,12 @@ def _seconds(a_iso, b_iso) -> float:
     return (datetime.datetime.fromisoformat(b_iso) - datetime.datetime.fromisoformat(a_iso)).total_seconds()
 
 
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def _valid(rec) -> bool:
+    """A record every later step can use without raising (#171 gate: a non-number would raise inside the writes)."""
     return (isinstance(rec, dict) and isinstance(rec.get("owed"), list) and isinstance(rec.get("reasons"), list)
-            and all(isinstance(o, dict) and "g" in o and "job" in o for o in rec["owed"]))
+            and all(isinstance(o, dict) and "job" in o and _number(o.get("g")) for o in rec["owed"])
+            and all(rec.get(f) is None or _number(rec.get(f)) for f in ("gauge_g", "spoolman_g")))
