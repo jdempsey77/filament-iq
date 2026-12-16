@@ -710,8 +710,15 @@ class Harness:
                 methods.setdefault(int(m.group(1)), []).append(m.group(2))
         spools = {sid: {"remaining_g": s["remaining_weight"], "location": s["location"], "archived": s["archived"]}
                   for sid, s in self.spoolman.spools.items()}
+        # IN-1805 2b-1: the Disagree + owed ledger the usage app keeps in data_dir.
+        try:
+            ledger = json.loads(open(os.path.join(self.data_dir, "disagree.json")).read())
+        except (OSError, ValueError):
+            ledger = {}
+        owed = {int(k): round(sum(float(o["g"]) for o in v.get("owed", [])), 2) for k, v in ledger.items()}
         return {"charged": charged, "per_print": per_print, "methods": methods, "spools": spools,
-                "alerts": list(self.ha.alerts), "writes": list(self.spoolman.writes)}
+                "alerts": list(self.ha.alerts), "writes": list(self.spoolman.writes),
+                "owed": owed, "disagree": sorted(int(k) for k in ledger)}
 
     def all_logs(self):
         """(t, app name, level, message) for every app instance, including those stopped by a restart, in t order."""
@@ -814,6 +821,14 @@ def check(scenario, res):
         for w in forbidden_writes(res["writes"], int(sid), kinds):
             bad.append(f"spool {sid}: forbidden write at t={w['t']:.0f} (print {w['print']}, app {w.get('app') or '?'}):"
                        f" {describe_write(w)}")
+    for sid, want in (exp.get("owed") or {}).items():
+        got = res.get("owed", {}).get(int(sid), 0.0)
+        if abs(got - float(want)) > tol:
+            bad.append(f"spool {sid}: owed {got:.2f} g in the Disagree ledger, expected {float(want):.2f} g (±{tol:g})")
+    if exp.get("disagree") is not None:
+        got, want = res.get("disagree", []), sorted(int(x) for x in exp["disagree"])
+        if got != want:
+            bad.append(f"open Disagree records {got}, expected {want}")
     allowed = [a.lower() for a in exp.get("alerts", [])]
     optional = [a.lower() for a in exp.get("alerts_allowed", [])]    # may be sent, not required
     for a in res["alerts"]:

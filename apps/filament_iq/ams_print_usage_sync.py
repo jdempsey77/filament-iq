@@ -31,6 +31,7 @@ from collections import OrderedDict
 import hassapi as hass
 
 from .base import FilamentIQBase, build_slot_mappings, TERMINAL_PRINT_STATES
+from .disagree_ledger import DisagreeLedger, REASON_GAUGE, REASON_HELD
 
 try:
     from .threemf_parser import (
@@ -248,6 +249,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self._print_history_dir = pathlib.Path(_data_dir) / "print_history"
         self._gauge_stuck_path = pathlib.Path(_data_dir) / "gauge_stuck.json"   # IN-1170
         self._gauge_owed_path = pathlib.Path(_data_dir) / "gauge_owed.json"     # IN-1493
+        self._disagree_path = pathlib.Path(_data_dir) / "disagree.json"         # IN-1805 2b-1
         self._seen_job_keys = self._load_seen_job_keys()
         self._ensure_data_dir()
 
@@ -835,6 +837,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                         f"would_have_consumed={decision.consumption_g}",
                         level="WARNING",
                     )
+                    # IN-1805 3A: a print on a spool Spoolman already shows at 0 is owed, not dropped.
+                    self._hold_owed(decision, job_key, _pre_remaining)
                     continue
 
             result = self._spoolman_use(decision.spool_id, decision.consumption_g)
@@ -844,7 +848,8 @@ class AmsPrintUsageSync(FilamentIQBase):
                 )
                 decision.depleted = decision.post_write_remaining <= 0
                 # IN-1575: an RFID tray that still reads filament is not empty, whatever Spoolman says. Keep the
-                # spool bound and located; the deferred RFID reconcile sets Spoolman to the gauge.
+                # spool bound and located. IN-1805: nothing resets Spoolman to the gauge any more (2a); the hold
+                # opens a Disagree record, and its later prints are held as owed until the record resolves.
                 if decision.depleted and self._is_rfid_slot(decision.slot):
                     _gauge_now = self._read_fuel_gauge(decision.slot)
                     _tray_entity = self._tray_entity_by_slot.get(decision.slot)
@@ -859,6 +864,9 @@ class AmsPrintUsageSync(FilamentIQBase):
                             f"— tray still reads filament; not marking the spool Empty",
                             level="WARNING",
                         )
+                        # IN-1805 2b-1: the 0 and the gauge disagree; the record keeps it open until a rule settles it.
+                        self._note_disagree(decision.spool_id, REASON_HELD, slot=decision.slot,
+                                            gauge_g=_gauge_now, spoolman_g=decision.post_write_remaining)
                 self.log(
                     f"USAGE_PATCHED slot={decision.slot} "
                     f"spool_id={decision.spool_id} "
@@ -4142,6 +4150,9 @@ class AmsPrintUsageSync(FilamentIQBase):
             f"delta={delta:.1f}g limit={limit_g}g — no write (the gauge never resets Spoolman, IN-1805)",
             level=level,
         )
+        if delta > limit_g:
+            self._note_disagree(spool_id, REASON_GAUGE, slot=slot, gauge_g=rfid_weight_g, spoolman_g=spoolman_weight_g,
+                                tray_uuid=_tag_uuid(self.get_state(entity, attribute="tray_uuid")))
 
     def _seed_rfid_weight(self, slot, spool_id, rfid_weight_g, spoolman_weight_g):
         """IN-1805 2a: the first weight of a never-charged RFID spool comes from its gauge (one PATCH)."""
@@ -4153,6 +4164,117 @@ class AmsPrintUsageSync(FilamentIQBase):
             self.log(f"RFID_WEIGHT_SEED_FAILED {what}", level="WARNING")
         else:
             self.log(f"RFID_WEIGHT_SEEDED {what} — a spool with nothing used yet takes the gauge once", level="INFO")
+
+    # ── IN-1805 2b-1: Disagree + owed ledger ─────────────────────────
+
+    def _disagree_ledger(self) -> DisagreeLedger:
+        led = getattr(self, "_disagree", None)
+        if led is None:
+            led = DisagreeLedger(getattr(self, "_disagree_path", None), dry_run=self.dry_run)
+            self._disagree = led
+            led.records()
+            if led.dropped:
+                self.log(f"DISAGREE_LEDGER_BAD_RECORDS spool_ids={','.join(led.dropped)} — unreadable records in "
+                         "disagree.json were left out; the next save writes the file without them", level="WARNING")
+        led.dry_run = bool(self.dry_run)      # #171 gate: the app's live pause state, not the one at creation
+        return led
+
+    def _slot_tray_uuid(self, slot) -> str:
+        entity = self._tray_entity_by_slot.get(slot)
+        live = _tag_uuid(self.get_state(entity, attribute="tray_uuid")) if entity else ""
+        return live or (getattr(self, "_start_tray_uuid", None) or {}).get(slot, "")
+
+    # Jerry 12-15 21:30: no alert per record. A record is a log line and (with the hac chip) a dashboard state; the
+    # resolver settles it. Only an egregious gap, or a fault that can lose grams, sends one push naming his action.
+    DISAGREE_EGREGIOUS_FRACTION = 0.5    # a gap of half the tray or more (500 g on 1 kg)
+
+    def _tray_weight_g(self, slot) -> float:
+        entity = self._tray_entity_by_slot.get(slot)
+        try:
+            tw = float(self.get_state(entity, attribute="tray_weight") or 0) if entity else 0.0
+        except (TypeError, ValueError):
+            tw = 0.0
+        return tw if TRAY_WEIGHT_MIN_G <= tw <= TRAY_WEIGHT_MAX_G else 1000.0
+
+    def _disagree_check_egregious(self, rec, slot) -> None:
+        """One push per record, only when gauge and Spoolman are at least half a tray apart: the scale settles it."""
+        gauge, sm = rec.get("gauge_g"), rec.get("spoolman_g")
+        if gauge is None or sm is None or rec.get("pushed"):
+            return
+        gap, limit = abs(gauge - sm), round(self.DISAGREE_EGREGIOUS_FRACTION * self._tray_weight_g(slot), 1)
+        if gap < limit:
+            return
+        sid = rec["spool_id"]
+        self.log(f"DISAGREE_EGREGIOUS slot={slot} spool_id={sid} gauge_g={gauge} spoolman_g={sm} gap_g={gap:.1f} "
+                 f"limit_g={limit}", level="WARNING")
+        if not self.fiq_enabled():
+            return          # #171 re-gate: paused, fiq_notify sends nothing; the push goes once the pause ends
+        try:
+            self.fiq_notify(
+                f"Weigh spool #{sid}",
+                (f"Slot {slot}: the gauge reads {gauge:.0f} g, Spoolman {sm:.0f} g ({gap:.0f} g apart). "
+                 f"Weigh spool #{sid} on print-ops: the scale settles it. Nothing is written until then."),
+                push=True, tag=f"fiq-disagree-spool-{sid}",
+            )
+        except Exception as exc:
+            self.log(f"DISAGREE_NOTIFY_FAILED spool_id={sid} error={exc}", level="WARNING")
+            return
+        self._disagree_ledger().mark_pushed(sid, self._now_utc().isoformat())
+
+    def _ledger_saved(self, what) -> None:
+        err = self._disagree_ledger().save_error
+        if not err:
+            return
+        self.log(f"DISAGREE_SAVE_FAILED {what} error={err}", level="WARNING")
+        if getattr(self, "_disagree_fault_pushed", False):
+            return
+        self._disagree_fault_pushed = True       # one push per AppDaemon run: a fault, not a stream
+        try:
+            self.fiq_notify(
+                "Filament IQ can't save disagree.json",
+                (f"Owed grams are held in memory only and are lost if AppDaemon restarts ({err}). "
+                 f"Check the AppDaemon data folder on HA (disk space, permissions)."),
+                push=True, tag="fiq-disagree-save-failed",
+            )
+        except Exception as exc:
+            self.log(f"DISAGREE_NOTIFY_FAILED fault error={exc}", level="WARNING")
+
+    def _note_disagree(self, spool_id, reason, slot=None, gauge_g=None, spoolman_g=None, tray_uuid=None) -> None:
+        if not spool_id or spool_id <= 0:
+            return
+        if tray_uuid is None and slot is not None:
+            tray_uuid = self._slot_tray_uuid(slot)
+        rec, opened = self._disagree_ledger().note(
+            spool_id, reason, self._now_utc().isoformat(), slot=slot, tray_uuid=tray_uuid,
+            gauge_g=gauge_g, spoolman_g=spoolman_g)
+        what = f"slot={slot} spool_id={spool_id} reason={reason}"
+        self._ledger_saved(what)
+        self.log(f"DISAGREE_{'OPENED' if opened else 'NOTED'} {what} gauge_g={rec['gauge_g']} "
+                 f"spoolman_g={rec['spoolman_g']} owed_g={self._disagree_ledger().owed_g(spool_id):.2f}",
+                 level="WARNING" if opened else "INFO")
+        self._disagree_check_egregious(rec, slot)
+
+    def _hold_owed(self, decision, job_key, spoolman_g) -> None:
+        """IN-1805 3A: grams a print used on a spool Spoolman shows at 0 are held against its record, not dropped and
+        not charged (Spoolman has no clamp: a /use would take it negative). The resolver (2b-3) charges or drops them."""
+        slot, sid = decision.slot, decision.spool_id
+        if not sid or sid <= 0 or decision.consumption_g <= 0:
+            return
+        gauge = self._read_fuel_gauge(slot) if self._is_rfid_slot(slot) else None
+        rec, added, _ = self._disagree_ledger().add_owed(
+            sid, job_key, decision.consumption_g, self._now_utc().isoformat(), slot=slot,
+            tray_uuid=self._slot_tray_uuid(slot), gauge_g=gauge if gauge is not None and gauge >= 0 else None,
+            spoolman_g=spoolman_g)
+        what = f"slot={slot} spool_id={sid} job_key={job_key}"
+        self._ledger_saved(what)
+        total = self._disagree_ledger().owed_g(sid)
+        if added:
+            self.log(f"USAGE_OWED_HELD {what} owed_g={decision.consumption_g:.2f} total_owed_g={total:.2f} "
+                     f"spoolman_g={spoolman_g} — Spoolman shows 0, so the grams wait on the spool's Disagree record",
+                     level="WARNING")
+        else:
+            self.log(f"USAGE_OWED_ALREADY_HELD {what} total_owed_g={total:.2f}", level="INFO")
+        self._disagree_check_egregious(rec, slot)
 
     def _spoolman_use(self, spool_id, use_weight_g):
         """PUT /api/v1/spool/{id}/use — returns updated spool dict or None on failure."""
