@@ -229,3 +229,13 @@ def test_a_failed_seed_is_logged(tmp_path):
     app._spoolman_patch = lambda sid, data: None
     app._reconcile_rfid_weights()
     assert _has_log(app, "RFID_WEIGHT_SEED_FAILED slot=4 spool_id=10")
+
+
+def test_a_gauge_reading_zero_never_seeds_a_spool_to_zero(tmp_path):
+    """Gate follow-up on #170: remaining -> 0 is a destructive write (Jerry's '2 yes'); one 0 % reading on a spool
+    nothing was ever charged to is a bad read, not an empty spool. No write; it is reported as a disagreement."""
+    app = _full_app(tmp_path, spoolman=1000.0, used=0.0, remain=0)
+    app._reconcile_rfid_weights()
+    assert app._patch_calls == []
+    assert not _has_log(app, "RFID_WEIGHT_SEEDED")
+    assert _has_log(app, "RFID_WEIGHT_DISAGREE slot=4 spool_id=10 rfid=0.0g spoolman=1000.0g")

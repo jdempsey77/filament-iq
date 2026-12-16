@@ -4130,7 +4130,8 @@ class AmsPrintUsageSync(FilamentIQBase):
         # reported now: within RFID_DISAGREE_FRACTION of the tray it is a diff line; beyond it, a disagreement that
         # 2b turns into the slot's Disagree state. The one write left: a spool Spoolman has never charged (used 0) is
         # seeded from the gauge once, as 1A keeps; after that its used weight is non-zero and it is only compared.
-        if used_g == 0:
+        # A 0 % reading never seeds: remaining -> 0 is a destructive write, and one bad read can't make it (gate, #170)
+        if used_g == 0 and rfid_weight_g > 0:
             self._seed_rfid_weight(slot, spool_id, rfid_weight_g, spoolman_weight_g)
             return
         limit_g = round(RFID_DISAGREE_FRACTION * tray_weight, 1)
