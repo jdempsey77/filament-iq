@@ -1,7 +1,7 @@
 {
  "id": "08_multi_colour_one_runs_out",
  "title": "Multi colour, one colour runs out and switches",
- "notes": "Red 60 g + white 30 g. Red spool 10 (20 g left) runs out a third of the way through the red; the AMS switches red to spool 12 (same filament) which gives the other 40 g. White spool 11 50% -> 47%. Runout model: the AMS reports the ran-out tray Empty with tag_uid/tray_uuid zeros and colour #00000000 (to confirm from a real runout); the active tray reads none while it switches.",
+ "notes": "Red 60 g + white 30 g. Red spool 10 (20 g left) runs out a third of the way through the red; the AMS switches red to spool 12 (same filament) which gives the other 40 g. White spool 11 50% -> 47%. Runout model: the AMS reports the ran-out tray Empty with tag_uid/tray_uuid zeros and colour #00000000 (to confirm from a real runout); the active tray reads none while it switches. IN-1805 2c: spools 10 and 12 share the red filament, so the 60 g slicer figure is not spool 12's alone; spool 12 keeps its 40 g gauge delta (RFID_SLICER_SHARED), white 11 is charged its slicer 30 g.",
  "slots": [
   {"slot": 1, "spool_id": 10, "rfid": true, "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101, "remain": 2},
   {"slot": 2, "spool_id": 11, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 50},

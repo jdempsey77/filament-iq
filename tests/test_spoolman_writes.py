@@ -46,8 +46,9 @@ from filament_iq.consumption_engine import SlotDecision
 # Tests
 # ---------------------------------------------------------------------------
 
-def test_rfid_slot_uses_rfid_delta_not_3mf():
-    """RFID slot must use fuel gauge delta, never 3MF. Permanent Bug 13 guard."""
+def test_rfid_slot_covered_by_the_3mf_is_charged_the_slicer():
+    """IN-1805 2c (Jerry's Decide 1a, 12-15) reverses Bug 13's v1.0 rule: an RFID tray the 3MF covers is charged
+    the slicer grams; the gauge (900 -> 800) is only compared. The gauge-only case is the next test."""
     app = _TestableUsageSync(
         state_map={
             "input_text.ams_slot_1_spool_id": "10",
@@ -74,9 +75,39 @@ def test_rfid_slot_uses_rfid_delta_not_3mf():
 
     app._do_finish("finish")
 
-    recorder.assert_used(10, 100.0)  # delta=900-800=100, not 3MF 120
-    assert recorder.use_calls[0]["use_weight"] != 120.0
+    recorder.assert_used(10, 120.0)  # the slicer's 120 g, not the gauge's 100 g
 
+
+
+def test_rfid_slot_without_a_3mf_uses_the_gauge_delta():
+    """A tray the 3MF doesn't cover keeps the gauge delta (IN-1805 2c)."""
+    app = _TestableUsageSync(
+        state_map={
+            "input_text.ams_slot_1_spool_id": "10",
+            "sensor.p1s_tray_1_fuel_gauge_remaining": "800.0",
+        },
+        args={"lifecycle_phase1_enabled": True, "lifecycle_phase2_enabled": True},
+    )
+    app._state_map.update(_rfid_tag_uid_for_slots(app, [1]))
+    # Set up tray entity color/type for 3MF matching
+    entity = app._tray_entity_by_slot[1]
+    app._state_map[f"{entity}::color"] = "ff0000"
+    app._state_map[f"{entity}::type"] = "pla"
+    app._threemf_data = None
+    app.threemf_enabled = True
+    app._job_key = "bug13_test"
+    app._start_snapshot = {1: 900.0}
+    app._trays_used = {1}
+    app._print_active = True
+
+    recorder = SpoolmanRecorder()
+    app._spoolman_use = recorder.use
+    app._spoolman_patch = recorder.patch
+    recorder.set_use_response(10, remaining=800.0)
+
+    app._do_finish("finish")
+
+    recorder.assert_used(10, 100.0)  # 900 - 800
 
 def test_depleted_spool_always_gets_empty_location():
     """Depleted spool location must always be PATCHed to Empty."""

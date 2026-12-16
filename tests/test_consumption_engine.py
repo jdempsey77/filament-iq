@@ -398,15 +398,14 @@ class TestSpoolmanContradictsEmptyGuard:
         assert d.consumption_g == 1000.0
 
 
-class TestRfidZeroDeltaSlicerFallback:
-    """RFID zero/below-min delta falls back to a valid 3MF slicer estimate."""
+class TestRfidSlicerWins:
+    """IN-1805 2c (Decide 1a): an RFID slot the 3MF covers is charged the slicer grams (x progress on a partial
+    print, applied upstream). The gauge delta is used only for a tray the 3MF doesn't cover, only when positive.
+    The depletion branch and the runout split stay ahead of the slicer."""
 
-    def test_rfid_zero_delta_with_valid_3mf_falls_back(self):
-        """RFID delta=0 (coarse gauge), valid 3MF ≥ min → 3MF used.
-
-        Mirrors the observed spool 49 instance: gauge read 200g at both
-        start and end (delta=0) but the slicer estimated 120.7g consumed.
-        """
+    def test_rfid_zero_delta_with_valid_3mf_charges_slicer(self):
+        """Gauge read 200 g at start and end (spool 49) but the slicer says 120.7 g: the slicer, and the
+        stuck-gauge marker stays so the app marks the gauge and records what it owes."""
         inp = _make_slot(
             is_rfid=True, start_g=200.0, end_g=200.0,
             threemf_used_g=120.7, threemf_method="exact_color_material",
@@ -417,8 +416,7 @@ class TestRfidZeroDeltaSlicerFallback:
         assert d.skip_reason == "RFID_DELTA_ZERO_SLICER_FALLBACK"
         assert d.confidence == "high"
 
-    def test_rfid_below_min_delta_with_valid_3mf_falls_back(self):
-        """RFID delta below min (0.5g) but valid 3MF ≥ min → 3MF used."""
+    def test_rfid_below_min_delta_with_valid_3mf_charges_slicer(self):
         inp = _make_slot(
             is_rfid=True, start_g=900.0, end_g=899.5,
             threemf_used_g=15.0, threemf_method="close_color_material",
@@ -430,7 +428,7 @@ class TestRfidZeroDeltaSlicerFallback:
         assert d.confidence == "medium"
 
     def test_rfid_zero_delta_no_3mf_stays_no_evidence(self):
-        """RFID delta=0, no 3MF estimate → BELOW_MIN no_evidence (unchanged)."""
+        """No 3MF figure: the gauge is all there is, and it didn't move."""
         inp = _make_slot(
             is_rfid=True, start_g=200.0, end_g=200.0,
             threemf_used_g=None, threemf_method=None,
@@ -439,23 +437,104 @@ class TestRfidZeroDeltaSlicerFallback:
         assert d.method == "no_evidence"
         assert "BELOW_MIN" in d.skip_reason
 
-    def test_rfid_zero_delta_3mf_also_below_min_stays_no_evidence(self):
-        """RFID delta=0 and 3MF also below min → no fallback, no_evidence."""
+    def test_rfid_small_slicer_figure_is_charged(self):
+        """2c: a 1 g slicer figure is real filament, charged like any slicer figure (3mf is exempt from the
+        min). Before 2c the RFID path dropped it as BELOW_MIN."""
         inp = _make_slot(
             is_rfid=True, start_g=200.0, end_g=200.0,
             threemf_used_g=1.0, threemf_method="exact_color_material",
         )
         d = decide_consumption([inp])[0]
-        assert d.method == "no_evidence"
-        assert "BELOW_MIN" in d.skip_reason
+        assert d.method == "3mf"
+        assert d.consumption_g == 1.0
 
-    def test_rfid_credible_delta_wins_over_3mf(self):
-        """RFID delta ≥ min, 3MF also present → RFID wins (unchanged)."""
+    def test_slicer_wins_over_a_credible_gauge_delta(self):
+        """2c: the gauge moved 100 g, the slicer says 120.7 g. The slicer is charged (before 2c: rfid_delta 100)."""
         inp = _make_slot(
             is_rfid=True, start_g=900.0, end_g=800.0,
             threemf_used_g=120.7, threemf_method="exact_color_material",
         )
         d = decide_consumption([inp])[0]
-        assert d.method == "rfid_delta"
-        assert abs(d.consumption_g - 100.0) < 0.01
-        assert d.skip_reason is None
+        assert d.method == "3mf"
+        assert abs(d.consumption_g - 120.7) < 0.01
+        assert d.skip_reason == "RFID_SLICER"
+        assert d.confidence == "high"
+
+    def test_slicer_wins_when_the_gauge_dropped_less(self):
+        """Gauge 900 -> 880 (one step) for a 64 g print: the slicer's 64 g, not 20 g."""
+        inp = _make_slot(
+            is_rfid=True, start_g=900.0, end_g=880.0,
+            threemf_used_g=64.0, threemf_method="exact_color_material",
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g, d.skip_reason) == ("3mf", 64.0, "RFID_SLICER")
+
+    def test_implausible_gauge_delta_keeps_its_marker(self):
+        """IN-1575 spool 140: 1000 -> 180 for a 257.6 g print. The slicer is charged and the marker stays so the
+        bad start reading is still logged."""
+        inp = _make_slot(
+            is_rfid=True, start_g=1000.0, end_g=180.0,
+            threemf_used_g=257.6, threemf_method="exact_color_material",
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g) == ("3mf", 257.6)
+        assert d.skip_reason == "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK"
+
+    def test_slicer_wins_without_gauge_readings(self):
+        """No start reading (restart) but a slicer figure: the slicer, not DATA_LOSS."""
+        inp = _make_slot(
+            is_rfid=True, start_g=None, end_g=None,
+            threemf_used_g=42.0, threemf_method="exact_color_material",
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g, d.skip_reason) == ("3mf", 42.0, "RFID_SLICER")
+
+    def test_low_confidence_match_keeps_a_moving_gauge(self):
+        """A low-confidence 3MF match may be the wrong tray. A gauge that moved is the better evidence there."""
+        inp = _make_slot(
+            is_rfid=True, start_g=900.0, end_g=800.0,
+            threemf_used_g=120.7, threemf_method="slot_position",
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g) == ("rfid_delta", 100.0)
+
+    def test_low_confidence_match_still_covers_a_still_gauge(self):
+        inp = _make_slot(
+            is_rfid=True, start_g=900.0, end_g=900.0,
+            threemf_used_g=30.0, threemf_method="slot_position",
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g, d.skip_reason) == ("3mf", 30.0, "RFID_DELTA_ZERO_SLICER_FALLBACK")
+
+    def test_depletion_stays_ahead_of_the_slicer(self):
+        """A tray that ran out while feeding is charged its whole start reading, as before."""
+        inp = _make_slot(
+            is_rfid=True, tray_empty=True, start_g=40.0, end_g=0.0,
+            threemf_used_g=64.0, threemf_method="exact_color_material",
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g) == ("rfid_delta_depleted", 40.0)
+
+    def test_gauge_only_tray_uses_a_positive_delta(self):
+        inp = _make_slot(is_rfid=True, start_g=900.0, end_g=950.0)
+        d = decide_consumption([inp])[0]
+        assert d.method == "no_evidence"
+        assert "BELOW_MIN" in d.skip_reason
+
+    def test_shared_filament_keeps_a_moving_gauge(self):
+        """Harness 08: red 60 g ran out on spool 10 (20 g) and finished on spool 12. The 3MF figure is the
+        colour's, not this tray's, so spool 12 keeps its gauge delta (40 g), not 60 g."""
+        inp = _make_slot(
+            is_rfid=True, start_g=1000.0, end_g=960.0,
+            threemf_used_g=60.0, threemf_method="exact_color_material", threemf_shared=True,
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.consumption_g) == ("rfid_delta", 40.0)
+
+    def test_shared_filament_still_gauge_keeps_the_old_fallback(self):
+        inp = _make_slot(
+            is_rfid=True, start_g=1000.0, end_g=1000.0,
+            threemf_used_g=60.0, threemf_method="exact_color_material", threemf_shared=True,
+        )
+        d = decide_consumption([inp])[0]
+        assert (d.method, d.skip_reason) == ("3mf", "RFID_DELTA_ZERO_SLICER_FALLBACK")

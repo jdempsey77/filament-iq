@@ -1,7 +1,7 @@
 {
  "id": "02_rfid_multi_colour",
  "title": "RFID multi colour",
- "notes": "Two RFID spools, colours alternate. Red 85% -> 83% (20 g), white 60% -> 55% (50 g).",
+ "notes": "Two RFID spools, colours alternate. Red 85% -> 83% (20 g), white 60% -> 55% (50 g). Slicer 19.6 + 50.8 g. IN-1805 2c: the slicer is charged (was the gauge deltas).",
  "slots": [
   {"slot": 1, "spool_id": 10, "rfid": true, "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101, "remain": 85},
   {"slot": 2, "spool_id": 11, "rfid": true, "material": "PLA", "color": "FFFFFF", "filament_id": "GFA01", "filament_db_id": 102, "remain": 60}
@@ -19,5 +19,5 @@
   {"t": 3000, "event": "rfid", "slot": 2, "remain": 55},
   {"t": 3600, "event": "end", "status": "finish"}
  ],
- "expect": {"charged": {"10": 20.0, "11": 50.0}, "remaining_g": {"10": 830.0, "11": 550.0}, "methods": {"10": "rfid_delta", "11": "rfid_delta"}, "not_emptied": [10, 11], "alerts": [], "tolerance_g": 1.0}
+ "expect": {"charged": {"10": 19.6, "11": 50.8}, "remaining_g": {"10": 830.4, "11": 549.2}, "methods": {"10": "3mf", "11": "3mf"}, "not_emptied": [10, 11], "alerts": [], "tolerance_g": 1.0}
 }

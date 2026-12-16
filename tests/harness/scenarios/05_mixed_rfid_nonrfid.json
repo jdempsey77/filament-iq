@@ -1,7 +1,7 @@
 {
  "id": "05_mixed_rfid_nonrfid",
  "title": "Mixed RFID and non-RFID",
- "notes": "RFID red 85% -> 82% (30 g, slicer 29.4); non-RFID black 15 g from the slicer.",
+ "notes": "RFID red 85% -> 82% (30 g, slicer 29.4); non-RFID black 15 g from the slicer. IN-1805 2c: the red is charged its slicer 29.4 g (was the 30 g gauge delta).",
  "slots": [
   {"slot": 1, "spool_id": 10, "rfid": true, "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101, "remain": 85},
   {"slot": 3, "spool_id": 20, "rfid": false, "material": "PLA", "color": "1A1A1A", "filament_id": "GFL99", "filament_db_id": 103, "spoolman_remaining_g": 700}
@@ -16,5 +16,5 @@
   {"t": 3200, "event": "rfid", "slot": 1, "remain": 82},
   {"t": 3600, "event": "end", "status": "finish"}
  ],
- "expect": {"charged": {"10": 30.0, "20": 15.0}, "remaining_g": {"10": 820.0, "20": 685.0}, "methods": {"10": "rfid_delta", "20": "3mf"}, "not_emptied": [10, 20], "alerts": [], "tolerance_g": 1.0}
+ "expect": {"charged": {"10": 29.4, "20": 15.0}, "remaining_g": {"10": 820.6, "20": 685.0}, "methods": {"10": "3mf", "20": "3mf"}, "not_emptied": [10, 20], "alerts": [], "tolerance_g": 1.0}
 }

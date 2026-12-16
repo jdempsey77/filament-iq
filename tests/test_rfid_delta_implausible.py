@@ -48,13 +48,22 @@ def test_gauge_delta_far_above_a_confident_slicer_figure_uses_the_slicer():
     assert d.skip_reason == "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK"
 
 
-def test_gauge_delta_near_the_slicer_figure_still_wins():
+def test_gauge_delta_near_the_slicer_figure_is_only_compared():
+    # IN-1805 2c (Decide 1a): the slicer is charged on a covered RFID tray; before 2c a gauge delta inside the
+    # limit (290 g) won.
     d = decide_consumption([_rfid(start_g=470.0)])[0]          # 290 g against 257.64 g: inside the limit
-    assert d.method == "rfid_delta" and d.consumption_g == 290.0, d
+    assert (d.method, d.consumption_g, d.skip_reason) == ("3mf", 257.64, "RFID_SLICER"), d
 
 
-def test_low_confidence_slicer_match_does_not_override_the_gauge():
+def test_medium_confidence_slicer_match_is_charged_over_an_implausible_gauge():
+    # IN-1805 2c: material_only_single is a medium match, and a medium match covers the tray, so the slicer is
+    # charged and the bad start reading is still named. Before 2c only a high match overrode the gauge (820 g).
     d = decide_consumption([_rfid(threemf_method="material_only_single")])[0]
+    assert (d.method, d.consumption_g, d.skip_reason) == ("3mf", 257.64, "RFID_DELTA_IMPLAUSIBLE_SLICER_FALLBACK"), d
+
+
+def test_low_confidence_slicer_match_does_not_override_a_moving_gauge():
+    d = decide_consumption([_rfid(threemf_method="slot_position")])[0]
     assert d.method == "rfid_delta" and d.consumption_g == 820.0, d
 
 
