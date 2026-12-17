@@ -1,0 +1,1 @@
+New `tray_profile.py`: maps a Spoolman filament's material and colour to the printer tray profile (Bambu generic id, type, colour, nozzle range) that a non-RFID bind will set through `bambu_lab.set_filament`. Only generic "...99" ids; ASA, silk and fibre blends are skipped with a reason rather than guessed. Not called yet: the bind wiring is the next PR (IN-1826).
