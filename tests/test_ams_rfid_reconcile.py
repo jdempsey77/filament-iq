@@ -251,6 +251,7 @@ class TestableReconcile(AmsRfidReconcile):
         self._run_in_calls = []
         self._domain_exception_class_logged = False
         self._print_active_since = None
+        self._print_active_entity = "input_boolean.filament_iq_print_active"   # as initialize() defaults it
         self._evidence_lines = []
         self._log_calls = []
 

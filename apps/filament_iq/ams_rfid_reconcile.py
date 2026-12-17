@@ -33,6 +33,7 @@ from pathlib import Path
 import hassapi as hass
 
 from .base import FilamentIQBase, build_slot_mappings, _default_ams_units
+from .tray_profile import tray_profile
 from .slot_presentation import (
     BOUND,
     EMPTY as PRESENTATION_EMPTY,
@@ -149,6 +150,8 @@ FORCE_ACCEPTED = "FORCE_ACCEPTED"
 SLOT_BIND_EVENT = "FILAMENT_IQ_BIND_REQUEST"
 SLOT_UNBIND_EVENT = "FILAMENT_IQ_UNBIND_REQUEST"
 SLOT_BIND_RESULT_ENTITY = "sensor.filament_iq_slot_bind_result"
+SET_TRAY_POLL_S = 2         # IN-1826: read the tray back every 2 s after bambu_lab.set_filament ...
+SET_TRAY_POLL_TRIES = 30    # ... for up to 60 s, then give up (no colour sync, no enroll, one push)
 SLOT_BIND_SETTLE_S = 300   # no bind/unbind for 5 min after a print ends: the post-finish reconcile runs ~60 s after it
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _RFID_LOT_RE = re.compile(r"^[0-9A-Fa-f]{32}$")
@@ -994,6 +997,19 @@ class AmsRfidReconcile(FilamentIQBase):
             self._run_reconcile(f"slot_assigned_slot_{slot}", slots_filter=[slot])
             return
 
+        # IN-1826: set the printer's tray from the Spoolman filament first. The colour sync and lot_sig below read the
+        # tray, so they wait for its read-back (_set_tray_poll); a tray still showing the old filament would give the
+        # spool that filament's colour and signature.
+        if self._set_tray_start(slot, spool_id, sync_color_hex, tray, attrs):
+            return
+        self._finish_slot_assigned(slot, spool_id, sync_color_hex)
+
+    def _finish_slot_assigned(self, slot, spool_id, sync_color_hex):
+        """The non-RFID rest of FILAMENT_IQ_SLOT_ASSIGNED: colour sync, lot_sig enroll, single-slot reconcile.
+        Reads the tray now (after any IN-1826 set has been read back)."""
+        tray = self.get_state(self._tray_entity_by_slot[slot], attribute="all") or {}
+        attrs = tray.get("attributes", {}) if isinstance(tray, dict) else {}
+
         # Sync filament color before lot_sig build (color may change the sig)
         if sync_color_hex:
             spool_obj = self._spoolman_get(f"/api/v1/spool/{spool_id}")
@@ -1032,6 +1048,96 @@ class AmsRfidReconcile(FilamentIQBase):
             )
 
         # Single-slot reconcile
+        self._run_reconcile(f"slot_assigned_slot_{slot}", slots_filter=[slot])
+
+    # ---- IN-1826: a non-RFID bind sets the printer's tray ------------------------------------------------------------
+    def _set_tray_pending(self) -> dict:
+        """slot -> token of the newest wait; an older wait for the slot sees a different token and stops."""
+        if not hasattr(self, "_set_tray_tokens"):
+            self._set_tray_tokens = {}
+        return self._set_tray_tokens
+
+    @staticmethod
+    def _tray_reads(attrs, fields) -> bool:
+        """True when the tray reports the asked filament id and colour."""
+        color = str(attrs.get("color") or "").strip().lstrip("#").upper()[:6]
+        return (str(attrs.get("filament_id") or "").strip().upper() == fields["tray_info_idx"]
+                and color == fields["tray_color"][:6])
+
+    @staticmethod
+    def _tray_matches(attrs, fields) -> bool:
+        """True when the tray already shows the spool's type and colour, whatever its profile id."""
+        color = str(attrs.get("color") or "").strip().lstrip("#").upper()[:6]
+        return (str(attrs.get("type") or "").strip().upper() == fields["tray_type"]
+                and color == fields["tray_color"][:6])
+
+    def _set_tray_start(self, slot, spool_id, sync_color_hex, tray, attrs) -> bool:
+        """Set a non-RFID tray from the spool's Spoolman filament. True = set sent, the bind finishes after the
+        read-back (_set_tray_poll). False = nothing sent (skip reason logged), finish the bind now."""
+        self._set_tray_pending().pop(slot, None)
+        why, fields = "", None
+        if str(self.get_state(self._print_active_entity) or "").lower() == "on":
+            why = "print_running"
+        elif self._is_tray_empty(tray.get("state", "") if isinstance(tray, dict) else "", attrs):
+            why = "tray_empty"
+        else:
+            spool = self._spoolman_get(f"/api/v1/spool/{spool_id}")
+            fil = spool.get("filament") if isinstance(spool, dict) else None
+            if not isinstance(fil, dict):
+                why = "spool_unreadable"
+            else:
+                fields, why = tray_profile(fil.get("material"), fil.get("color_hex"), fil.get("multi_color_hexes"))
+                if not why and self._tray_matches(attrs, fields):
+                    why = "already_set"         # same type + colour: keep a specific profile (e.g. GFL01) as it is
+        if why:
+            self.log(f"SET_TRAY_SKIPPED slot={slot} spool_id={spool_id} reason={why}", level="INFO")
+            return False
+        entity = self._tray_entity_by_slot[slot]
+        token = uuid.uuid4().hex
+        self._set_tray_pending()[slot] = token
+        # the tray changes under the bind: keep helper-change reconciles off until the wait ends
+        self._suppress_helper_change_until[slot] = datetime.datetime.utcnow() + datetime.timedelta(
+            seconds=SET_TRAY_POLL_S * SET_TRAY_POLL_TRIES + 10)
+        try:
+            self.call_service("bambu_lab/set_filament", entity_id=entity, **fields)
+        except Exception as exc:
+            self.log(f"SET_TRAY_FAILED slot={slot} spool_id={spool_id} error={type(exc).__name__}: {exc}",
+                     level="WARNING")
+            self._set_tray_give_up(slot, spool_id, "the printer refused the filament setting")
+            return True
+        self.log(f"SET_TRAY_SENT slot={slot} spool_id={spool_id} entity={entity} fields={fields}", level="INFO")
+        self.run_in(self._set_tray_poll, SET_TRAY_POLL_S, slot=slot, spool_id=spool_id,
+                    sync_color_hex=sync_color_hex, fields=fields, token=token, tries=1)
+        return True
+
+    def _set_tray_poll(self, kwargs):
+        """Read the tray back; on a match finish the bind, else poll again, up to SET_TRAY_POLL_TRIES."""
+        slot, spool_id = kwargs.get("slot"), kwargs.get("spool_id")
+        if self._set_tray_pending().get(slot) != kwargs.get("token"):
+            return                                                 # a newer bind on this slot owns it
+        tray = self.get_state(self._tray_entity_by_slot[slot], attribute="all") or {}
+        attrs = tray.get("attributes", {}) if isinstance(tray, dict) else {}
+        if self._tray_reads(attrs, kwargs["fields"]):
+            self._set_tray_pending().pop(slot, None)
+            self.log(f"SET_TRAY_CONFIRMED slot={slot} spool_id={spool_id} tries={kwargs.get('tries')}", level="INFO")
+            self._finish_slot_assigned(slot, spool_id, kwargs.get("sync_color_hex", ""))
+            return
+        if kwargs.get("tries", 0) >= SET_TRAY_POLL_TRIES:
+            self._set_tray_give_up(slot, spool_id, f"the printer did not show it within "
+                                                   f"{SET_TRAY_POLL_S * SET_TRAY_POLL_TRIES} s")
+            return
+        self.run_in(self._set_tray_poll, SET_TRAY_POLL_S, **dict(kwargs, tries=kwargs.get("tries", 0) + 1))
+
+    def _set_tray_give_up(self, slot, spool_id, why):
+        """No read-back: skip the colour sync and enroll (a stale tray must not repaint the spool or sign it),
+        reconcile the slot, and push once with the action."""
+        self._set_tray_pending().pop(slot, None)
+        self.log(f"SET_TRAY_UNCONFIRMED slot={slot} spool_id={spool_id} why={why} -> no colour sync, no enroll",
+                 level="WARNING")
+        self.fiq_notify("Filament IQ: tray not set",
+                        f"Slot {slot}: spool {spool_id} is bound, but {why}. Check the printer's tray, then bind "
+                        f"the spool again.", notification_id=f"filament_iq_set_tray_slot_{slot}", push=True,
+                        tag=f"filament_iq_set_tray_slot_{slot}")
         self._run_reconcile(f"slot_assigned_slot_{slot}", slots_filter=[slot])
 
     # ---- IN-1052 S7a: guarded bind / unbind -------------------------------------------------------------------------
