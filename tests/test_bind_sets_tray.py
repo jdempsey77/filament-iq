@@ -15,7 +15,8 @@ NEW = dict(ZERO_TAG, type="PLA", color="#C5C912FF", name="Generic PLA", filament
 
 def _app(tray_attrs=OLD, material="PLA+/Pro", color="C5C912", print_active="off", tray_state="loaded"):
     sm = {TRAY: {"state": tray_state, "attributes": dict(tray_attrs)},
-          "input_boolean.filament_iq_print_active": print_active}
+          "input_boolean.filament_iq_print_active": print_active,
+          "input_text.ams_slot_1_spool_id": "152"}          # the bind wrote the helper before the event fired
     r = _EventTestReconcile(FakeSpoolman([_spoolman_spool(152, material, color, "3D-Fuel", 1000, "Shelf")],
                                          [{"id": 15200, "color_hex": color}]), sm)
     r._print_active_entity = "input_boolean.filament_iq_print_active"
@@ -180,3 +181,38 @@ def test_dry_run_sends_nothing_to_the_printer():
     assert line and "GFL99" in line[0] and "C5C912FF" in line[0]
     assert not r._run_in_calls                       # no wait: the bind finishes now, as before IN-1826
     assert len(r._run_reconcile_calls) == 1
+
+
+def test_unbind_during_the_wait_stops_it():
+    # re-gate follow-up on #177: an unbound spool must not get the colour sync, enroll or a push
+    r = _app()
+    r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": "auto"}, {})
+    r._state_map["input_text.ams_slot_1_spool_id"] = "0"
+    _tray_now(r, NEW)
+    _poll(r)
+    assert _logged(r, "SET_TRAY_DROPPED slot=1 spool_id=152 reason=slot_now_spool_0")
+    assert not _logged(r, "SET_TRAY_CONFIRMED") and not _logged(r, "SLOT_ASSIGNED_LOT_SIG")
+    assert _filament_patches(r) == [] and r._alerts == [] and not r._run_in_calls
+
+
+def test_a_print_starting_during_the_wait_gives_up():
+    r = _app()
+    r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": "auto"}, {})
+    r._state_map["input_boolean.filament_iq_print_active"] = "on"
+    _tray_now(r, NEW)
+    _poll(r)
+    assert _logged(r, "SET_TRAY_UNCONFIRMED slot=1 spool_id=152") and not _logged(r, "SET_TRAY_CONFIRMED")
+    assert not _logged(r, "SLOT_ASSIGNED_LOT_SIG") and _filament_patches(r) == []
+    assert len(r._alerts) == 1 and "print started" in r._alerts[0][1]
+    assert not r._run_in_calls
+
+
+def test_helper_suppression_ends_with_the_wait():
+    # re-gate follow-up on #177: after an early read-back, a manual helper change soon after still reconciles
+    import datetime
+    r = _app()
+    r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": "auto"}, {})
+    assert r._suppress_helper_change_until[1] > datetime.datetime.utcnow() + datetime.timedelta(seconds=60)
+    _tray_now(r, NEW)
+    _poll(r)
+    assert r._suppress_helper_change_until[1] <= datetime.datetime.utcnow() + datetime.timedelta(seconds=10)

@@ -1057,6 +1057,11 @@ class AmsRfidReconcile(FilamentIQBase):
             self._set_tray_tokens = {}
         return self._set_tray_tokens
 
+    def _set_tray_end(self, slot):
+        """The wait is over: drop its token and shorten the helper-change suppression back to the bind's 10 s."""
+        self._set_tray_pending().pop(slot, None)
+        self._suppress_helper_change_until[slot] = datetime.datetime.utcnow() + datetime.timedelta(seconds=10)
+
     @staticmethod
     def _tray_shows(attrs, fields, key) -> bool:
         """True when the tray's colour is the asked one and its `key` (filament_id or type) equals fields'.
@@ -1112,10 +1117,18 @@ class AmsRfidReconcile(FilamentIQBase):
         slot, spool_id = kwargs.get("slot"), kwargs.get("spool_id")
         if self._set_tray_pending().get(slot) != kwargs.get("token"):
             return                                                 # a newer bind on this slot owns it
+        bound = self._safe_int(self._get_helper_state(f"input_text.ams_slot_{slot}_spool_id"), 0)
+        if bound != spool_id:          # unbound (or rebound without an event) while waiting: that path reconciles
+            self._set_tray_end(slot)
+            self.log(f"SET_TRAY_DROPPED slot={slot} spool_id={spool_id} reason=slot_now_spool_{bound}", level="INFO")
+            return
+        if str(self.get_state(self._print_active_entity) or "").lower() == "on":
+            self._set_tray_give_up(slot, spool_id, "a print started before the printer showed it")
+            return
         tray = self.get_state(self._tray_entity_by_slot[slot], attribute="all") or {}
         attrs = tray.get("attributes", {}) if isinstance(tray, dict) else {}
         if self._tray_shows(attrs, kwargs["fields"], "filament_id"):
-            self._set_tray_pending().pop(slot, None)
+            self._set_tray_end(slot)
             self.log(f"SET_TRAY_CONFIRMED slot={slot} spool_id={spool_id} tries={kwargs.get('tries')}", level="INFO")
             self._finish_slot_assigned(slot, spool_id, kwargs.get("sync_color_hex", ""))
             return
@@ -1128,7 +1141,7 @@ class AmsRfidReconcile(FilamentIQBase):
     def _set_tray_give_up(self, slot, spool_id, why):
         """No read-back: skip the colour sync and enroll (a stale tray must not repaint the spool or sign it),
         reconcile the slot, and push once with the action."""
-        self._set_tray_pending().pop(slot, None)
+        self._set_tray_end(slot)
         self.log(f"SET_TRAY_UNCONFIRMED slot={slot} spool_id={spool_id} why={why} -> no colour sync, no enroll",
                  level="WARNING")
         self.fiq_notify("Filament IQ: tray not set",
