@@ -168,3 +168,15 @@ def test_a_newer_bind_on_the_slot_drops_the_older_wait():
     assert not _logged(r, "SET_TRAY_CONFIRMED")          # the stale wait did nothing
     _poll(r)
     assert len(_logged(r, "SET_TRAY_CONFIRMED")) == 1
+
+
+def test_dry_run_sends_nothing_to_the_printer():
+    # gate follow-up on #177: dry_run (or the master switch paused) must not write to the printer
+    r = _app()
+    r.dry_run = True
+    r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": "auto"}, {})
+    assert _sets(r) == []
+    line = _logged(r, "SET_TRAY_DRYRUN slot=1 spool_id=152")
+    assert line and "GFL99" in line[0] and "C5C912FF" in line[0]
+    assert not r._run_in_calls                       # no wait: the bind finishes now, as before IN-1826
+    assert len(r._run_reconcile_calls) == 1

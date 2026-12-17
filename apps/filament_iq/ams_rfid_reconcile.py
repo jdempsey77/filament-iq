@@ -1058,18 +1058,12 @@ class AmsRfidReconcile(FilamentIQBase):
         return self._set_tray_tokens
 
     @staticmethod
-    def _tray_reads(attrs, fields) -> bool:
-        """True when the tray reports the asked filament id and colour."""
+    def _tray_shows(attrs, fields, key) -> bool:
+        """True when the tray's colour is the asked one and its `key` (filament_id or type) equals fields'.
+        key=filament_id: the read-back after a set. key=type: already set (a specific profile id is kept)."""
+        want = fields["tray_info_idx"] if key == "filament_id" else fields["tray_type"]
         color = str(attrs.get("color") or "").strip().lstrip("#").upper()[:6]
-        return (str(attrs.get("filament_id") or "").strip().upper() == fields["tray_info_idx"]
-                and color == fields["tray_color"][:6])
-
-    @staticmethod
-    def _tray_matches(attrs, fields) -> bool:
-        """True when the tray already shows the spool's type and colour, whatever its profile id."""
-        color = str(attrs.get("color") or "").strip().lstrip("#").upper()[:6]
-        return (str(attrs.get("type") or "").strip().upper() == fields["tray_type"]
-                and color == fields["tray_color"][:6])
+        return str(attrs.get(key) or "").strip().upper() == want and color == fields["tray_color"][:6]
 
     def _set_tray_start(self, slot, spool_id, sync_color_hex, tray, attrs) -> bool:
         """Set a non-RFID tray from the spool's Spoolman filament. True = set sent, the bind finishes after the
@@ -1087,12 +1081,15 @@ class AmsRfidReconcile(FilamentIQBase):
                 why = "spool_unreadable"
             else:
                 fields, why = tray_profile(fil.get("material"), fil.get("color_hex"), fil.get("multi_color_hexes"))
-                if not why and self._tray_matches(attrs, fields):
+                if not why and self._tray_shows(attrs, fields, "type"):
                     why = "already_set"         # same type + colour: keep a specific profile (e.g. GFL01) as it is
         if why:
             self.log(f"SET_TRAY_SKIPPED slot={slot} spool_id={spool_id} reason={why}", level="INFO")
             return False
         entity = self._tray_entity_by_slot[slot]
+        if self.dry_run:            # configured dry_run or the master switch paused: no printer write
+            self.log(f"SET_TRAY_DRYRUN slot={slot} spool_id={spool_id} entity={entity} fields={fields}", level="INFO")
+            return False
         token = uuid.uuid4().hex
         self._set_tray_pending()[slot] = token
         # the tray changes under the bind: keep helper-change reconciles off until the wait ends
@@ -1117,7 +1114,7 @@ class AmsRfidReconcile(FilamentIQBase):
             return                                                 # a newer bind on this slot owns it
         tray = self.get_state(self._tray_entity_by_slot[slot], attribute="all") or {}
         attrs = tray.get("attributes", {}) if isinstance(tray, dict) else {}
-        if self._tray_reads(attrs, kwargs["fields"]):
+        if self._tray_shows(attrs, kwargs["fields"], "filament_id"):
             self._set_tray_pending().pop(slot, None)
             self.log(f"SET_TRAY_CONFIRMED slot={slot} spool_id={spool_id} tries={kwargs.get('tries')}", level="INFO")
             self._finish_slot_assigned(slot, spool_id, kwargs.get("sync_color_hex", ""))
