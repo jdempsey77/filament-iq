@@ -216,3 +216,20 @@ def test_helper_suppression_ends_with_the_wait():
     _tray_now(r, NEW)
     _poll(r)
     assert r._suppress_helper_change_until[1] <= datetime.datetime.utcnow() + datetime.timedelta(seconds=10)
+
+
+def test_spoolman_down_skips_the_set_and_still_reconciles():
+    # re-gate follow-up on #177: a Spoolman error must not stop the bind's reconcile
+    r = _app()
+
+    orig = r._spoolman_get
+
+    def down(path):          # only the new read fails; the bind's own later reads are unchanged code
+        if path == "/api/v1/spool/152":
+            raise OSError("connection refused")
+        return orig(path)
+    r._spoolman_get = down
+    r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": ""}, {})
+    assert _sets(r) == []
+    assert _logged(r, "SET_TRAY_SKIPPED slot=1 spool_id=152 reason=spool_unreadable")
+    assert len(r._run_reconcile_calls) == 1

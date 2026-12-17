@@ -1080,7 +1080,10 @@ class AmsRfidReconcile(FilamentIQBase):
         elif self._is_tray_empty(tray.get("state", "") if isinstance(tray, dict) else "", attrs):
             why = "tray_empty"
         else:
-            spool = self._spoolman_get(f"/api/v1/spool/{spool_id}")
+            try:
+                spool = self._spoolman_get(f"/api/v1/spool/{spool_id}")
+            except Exception:   # Spoolman down: skip the set, the bind still finishes and reconciles
+                spool = None
             fil = spool.get("filament") if isinstance(spool, dict) else None
             if not isinstance(fil, dict):
                 why = "spool_unreadable"
