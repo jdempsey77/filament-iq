@@ -8,6 +8,8 @@ enrolled; the slot asks for a manual bind. A tray that changes (the bind sets it
 
 import datetime
 
+import pytest
+
 import test_ams_rfid_reconcile as h
 from filament_iq.ams_rfid_reconcile import (SLOT_UNBIND_EVENT, STATUS_NEEDS_MANUAL_BIND, STATUS_OK_NONRFID,
                                             UNBOUND_NONRFID_LEFTOVER_TRAY)
@@ -112,3 +114,40 @@ def test_a_manual_bind_on_the_leftover_tray_is_kept():
     r._run_reconcile("test")
     assert "152" not in _writes(r, "spool_id", mark)
     assert set(_writes(r, "spool_id", mark)) <= {"130"}
+
+
+
+def _settle(r, runs=3):
+    """Run reconcile like HA would, each pass reading back what the last wrote."""
+    out = []
+    for _ in range(runs):
+        mark = len(r._helper_writes)
+        r._run_reconcile("test")
+        for w in r._helper_writes[mark:]:
+            if w["entity_id"].startswith(f"input_text.ams_slot_{SLOT}_"):
+                r._state_map[w["entity_id"]] = w["value"]
+        out += r._helper_writes[mark:]
+    return [w.get("value") for w in out if w.get("entity_id") == f"input_text.ams_slot_{SLOT}_spool_id"], \
+        [w.get("value") for w in out if w.get("entity_id") == f"input_text.ams_slot_{SLOT}_status"]
+
+
+@pytest.mark.parametrize("fid", ["Pa702881", "GFL05"])     # a product preset id, and a specific Bambu id (enrollable)
+def test_a_bound_slot_is_never_reset_by_the_leftover(fid):
+    """chat's #183 review: 130 is bound (in the slot, helper 130) while the tray still reads 152's yellow, and the
+    fingerprint differs from the stored one, so reconcile re-matches with 130 bound (here expected_spool_id isn't
+    130, so the bound invariant doesn't short-cut it). The bind must stay: never 0 / NEEDS_MANUAL_BIND."""
+    spools = _spools(loc152="AMS1_Slot4")
+    spools[0]["lot_nr"] = f"pla|{fid.lower()}|c5c912"
+    yellow = dict(YELLOW, filament_id=fid)
+    r = _app(yellow, helper=152, state="empty", spools=spools)
+    r._run_reconcile("test")                                   # 152 out: leftover remembered
+    r._spoolman.spools[130]["location"] = "AMS1_Slot4"         # what a bind of 130 does
+    _tray(r, yellow, helper=130)
+    r._state_map[f"input_text.ams_slot_{SLOT}_expected_spool_id"] = "0"
+    r._state_map[f"input_text.ams_slot_{SLOT}_tray_signature"] = "stored before the swap"
+    spool_ids, statuses = _settle(r)
+    assert "0" not in spool_ids and "152" not in spool_ids
+    assert STATUS_NEEDS_MANUAL_BIND not in statuses
+    assert _lot_patches(r, 130) == []                          # 130 is never enrolled under 152's yellow
+    assert _lot_patches(r, 152) == []
+

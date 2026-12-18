@@ -1860,8 +1860,14 @@ class AmsRfidReconcile(FilamentIQBase):
                 fp_changed = not stored_tray_sig.startswith("PENDING:") and nonrfid_sig != stored_tray_sig and stored_tray_sig != ""
                 just_confirmed = stored_tray_sig.startswith("PENDING:")
                 ht_needs_rematch = fp_changed or just_confirmed or helper_spool_id <= 0
+                # IN-1848: the tray still shows the spool that left this slot: it says nothing about what is loaded.
+                # Bound: keep the bind as it is (no swap check, no re-match, no enroll from it). Unbound: ask for a bind.
+                tray_leftover = self._tray_is_leftover(slot, self._build_lot_sig_for_lookup(tray_meta))
+                if tray_leftover and helper_spool_id > 0:
+                    self.log(f"NONRFID_LEFTOVER_TRAY_KEEP_BOUND slot={slot} spool_id={helper_spool_id}", level="INFO")
+                    ht_needs_rematch = False
 
-                if not ht_needs_rematch and helper_spool_id > 0 and not tray_empty:
+                if not ht_needs_rematch and helper_spool_id > 0 and not tray_empty and not tray_leftover:
                     # Detect physical spool swap: tray identity vs bound spool's lot_nr (or material+color if no lot_nr)
                     if not self._nonrfid_tray_matches_bound_spool(tray_meta, helper_spool_id, spool_index):
                         fid_raw_swap = (tray_meta.get("filament_id") or "").strip()
@@ -1978,7 +1984,7 @@ class AmsRfidReconcile(FilamentIQBase):
                         )
                         # v4: enroll lot_nr sig instead of writing comment
                         lot_sig = self._build_lot_sig(tray_meta)
-                        if lot_sig:
+                        if lot_sig and not tray_leftover:   # IN-1848: never enroll a spool under the leftover
                             self._enroll_lot_nr(helper_spool_id, lot_sig, spool_index, reason="nonrfid_present")
                     status = STATUS_OK
                     ok += 1
@@ -2000,7 +2006,7 @@ class AmsRfidReconcile(FilamentIQBase):
                 # ── v4 lot_nr lookup (runs before sentinel skip so enrolled generics still match) ──
                 fid_raw = tray_meta.get("filament_id", "")
                 lot_sig = self._build_lot_sig_for_lookup(tray_meta)
-                if self._tray_is_leftover(slot, lot_sig):
+                if tray_leftover:                    # unbound here: a bound slot kept its bind above
                     self.log(f"NONRFID_LEFTOVER_TRAY slot={slot} sig={lot_sig} left={self._leftover_sigs()[slot]}: "
                              f"the tray still shows the spool that left this slot; bind the loaded spool", level="INFO")
                     self._nonrfid_needs_bind(slot, UNBOUND_NONRFID_LEFTOVER_TRAY, "leftover_tray", t, tray_meta,
