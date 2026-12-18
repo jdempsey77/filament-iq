@@ -33,6 +33,7 @@ from pathlib import Path
 import hassapi as hass
 
 from .base import FilamentIQBase, build_slot_mappings, _default_ams_units
+from .studio_preset import preset_id_for
 from .tray_profile import tray_profile
 from .slot_presentation import (
     BOUND,
@@ -1096,8 +1097,9 @@ class AmsRfidReconcile(FilamentIQBase):
     @staticmethod
     def _tray_shows(attrs, fields, key) -> bool:
         """True when the tray's colour is the asked one and its `key` (filament_id or type) equals fields'.
-        key=filament_id: the read-back after a set. key=type: already set (a specific profile id is kept)."""
-        want = fields["tray_info_idx"] if key == "filament_id" else fields["tray_type"]
+        key=filament_id: the read-back after a set, and already set for a product preset. key=type: already set for
+        a generic id (a specific profile id is kept). Ids compare without case (Studio writes "Pa702881")."""
+        want = str(fields["tray_info_idx"] if key == "filament_id" else fields["tray_type"]).upper()
         color = str(attrs.get("color") or "").strip().lstrip("#").upper()[:6]
         return str(attrs.get(key) or "").strip().upper() == want and color == fields["tray_color"][:6]
 
@@ -1119,9 +1121,13 @@ class AmsRfidReconcile(FilamentIQBase):
             if not isinstance(fil, dict):
                 why = "spool_unreadable"
             else:
-                fields, why = tray_profile(fil.get("material"), fil.get("color_hex"), fil.get("multi_color_hexes"))
-                if not why and self._tray_shows(attrs, fields, "type"):
-                    why = "already_set"         # same type + colour: keep a specific profile (e.g. GFL01) as it is
+                preset = preset_id_for(fil)     # the product's Studio preset id, "" when Studio hasn't got it
+                fields, why = tray_profile(fil.get("material"), fil.get("color_hex"), fil.get("multi_color_hexes"),
+                                           preset_id=preset)
+                if not why and self._tray_shows(attrs, fields, "filament_id" if preset else "type"):
+                    # generic: same type + colour keeps a specific profile (e.g. GFL01) as it is. Product preset:
+                    # only that preset's id is already set (a tray on Generic PLA gets the product's preset).
+                    why = "already_set"
         if why:
             self.log(f"SET_TRAY_SKIPPED slot={slot} spool_id={spool_id} reason={why}", level="INFO")
             return False

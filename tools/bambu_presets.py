@@ -24,18 +24,20 @@ Bambu Studio: File > Import > Import Configs..., pick the written .json files.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
 import sys
 import urllib.request
 
+# The product, preset name and id rule is the bind's too (IN-1828 2c): one copy, in the app package.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "apps"))
+from filament_iq.studio_preset import NAME_SUFFIX, filament_id, preset_name, product_line, product_name  # noqa: E402
+
 STUDIO_VERSION = "2.9.0.93"          # the version the reference export carried
 EXTRUDER_VARIANT = "Direct Drive Standard"
 DIAMETER = 1.75
 PRINTER = "Bambu Lab P1S 0.4 nozzle"
-NAME_SUFFIX = " @BBL P1S"
 # The system preset's own identity: never copied into a user preset.
 _SYSTEM_ONLY = ("type", "name", "inherits", "from", "setting_id", "instantiation", "description", "filament_id",
                 "base_id", "compatible_printers", "compatible_printers_condition")
@@ -49,31 +51,6 @@ _BASES = (
 )
 _NOT_GENERIC = re.compile(r"\b(CF|GF|SILK)\b", re.I)    # composites and silk have their own bases: don't guess
 
-# Colour words a filament name ends with ("PLA Basic Light Gray" -> "PLA Basic"). An unknown colour word keeps the
-# product separate (never merged by mistake); only products named with --product are written.
-_COLOUR_WORDS = {
-    "black", "white", "gray", "grey", "silver", "gold", "red", "blue", "green", "yellow", "orange", "purple",
-    "magenta", "pink", "brown", "cyan", "beige", "clear", "light", "dark", "space", "bone", "vivid", "ice",
-    "forest", "jade", "mistletoe", "sunflower", "hawaii", "latte", "lulzbot", "natural", "transparent-clear",
-}
-
-
-def _is_colour(word):
-    parts = word.lower().split("+")         # "Black+Red": a two-colour suffix
-    return all(p in _COLOUR_WORDS for p in parts if p)
-
-
-def product_line(vendor, material, name):
-    """The filament name without its trailing colour words (and without a repeated brand); the material if nothing's
-    left."""
-    words = str(name or "").split()
-    if words and vendor and words[0].lower() == str(vendor).lower():
-        words = words[1:]
-    while words and _is_colour(words[-1]):
-        words.pop()
-    return " ".join(words) or str(material or "").strip()
-
-
 def group_products(spools):
     """Spoolman spools -> {"<Brand> <Line>": {name, vendor, material, beds, nozzles, diameters, spools}}."""
     products = {}
@@ -83,7 +60,7 @@ def group_products(spools):
         f = s.get("filament") or {}
         vendor = str((f.get("vendor") or {}).get("name") or "").strip()
         material = str(f.get("material") or "").strip()
-        name = f"{vendor} {product_line(vendor, material, f.get('name'))}".strip()
+        name = product_name(f)
         p = products.setdefault(name, {"name": name, "vendor": vendor, "material": material, "beds": set(),
                                        "nozzles": set(), "diameters": set(), "spools": 0})
         p["beds"].add(f.get("settings_bed_temp"))
@@ -114,16 +91,6 @@ def flatten(profiles_dir, name, _seen=()):
         return data
     base = flatten(profiles_dir, parent, _seen + (name,))
     return None if base is None else {**base, **data}
-
-
-def preset_name(product_name):
-    """Studio names the preset's file after it and turns "/" into "-" itself."""
-    return re.sub(r"[/\\:]", "-", product_name)
-
-
-def filament_id(prefix):
-    """Studio's "Create filament" id: "P" + the first 7 hex of md5(the name before " @")."""
-    return "P" + hashlib.md5(prefix.encode()).hexdigest()[:7]
 
 
 def build_preset(product, profiles_dir):

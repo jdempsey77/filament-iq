@@ -4,15 +4,19 @@ tray_profile.py: the printer tray profile a non-RFID bind sets (IN-1826).
 When a non-RFID spool is bound to a slot, the printer's tray is set from the Spoolman filament through
 HA's bambu_lab.set_filament, so Bambu Studio and the printer screen show the spool that is really loaded.
 
-Pure: no HA, no Spoolman. tray_profile(material, color_hex, multi_color_hexes) returns
+Pure: no HA, no Spoolman. tray_profile(material, color_hex, multi_color_hexes, preset_id="") returns
 (set_filament fields, "") or (None, reason). A reason means: write nothing to the printer.
 
-Only Bambu's generic "...99" filament ids are used, so the tray stays on reconcile's generic path
-(is_generic_filament_id), which keeps a manual bind. A material not mapped with confidence (ASA, silk,
-carbon/glass-fibre blends, PCTG, HIPS, ...) is skipped rather than guessed.
+The id is the product's Bambu Studio user preset id ("P" + 7 hex, studio_preset.preset_id_for) when Studio has
+that preset (IN-1828 part 2c), else Bambu's generic "...99" id. Both keep the tray on reconcile's generic path
+(is_generic_filament_id), which keeps a manual bind. The preset id never changes the type, the nozzle range or a
+skip: a material not mapped with confidence (ASA, silk, carbon/glass-fibre blends, PCTG, HIPS, ...) is skipped
+rather than guessed.
 """
 
 import re
+
+from .studio_preset import PRESET_ID
 
 # family -> set_filament fields (Bambu Studio's generic profiles and their nozzle ranges)
 PROFILES = {
@@ -49,8 +53,9 @@ def _color(color_hex, multi_color_hexes) -> str:
     return ""
 
 
-def tray_profile(material, color_hex, multi_color_hexes=""):
-    """(fields for bambu_lab.set_filament minus entity_id, "") or (None, reason)."""
+def tray_profile(material, color_hex, multi_color_hexes="", preset_id=""):
+    """(fields for bambu_lab.set_filament minus entity_id, "") or (None, reason). preset_id: the product's Studio
+    preset id, used in place of the generic id when it has Studio's exact form; anything else is ignored."""
     s = str(material or "").strip().upper()
     if not s:
         return None, "no_material"
@@ -66,4 +71,7 @@ def tray_profile(material, color_hex, multi_color_hexes=""):
     color = _color(color_hex, multi_color_hexes)
     if not color:
         return None, "no_color"
-    return dict(PROFILES[families.pop()], tray_color=color), ""
+    fields = dict(PROFILES[families.pop()], tray_color=color)
+    if isinstance(preset_id, str) and PRESET_ID.fullmatch(preset_id):
+        fields["tray_info_idx"] = preset_id
+    return fields, ""

@@ -1,0 +1,6 @@
+{
+  "_note": "Products whose Bambu Studio user preset is imported (IN-1828). Updated by PR after the import task's write-back. id = studio_preset.filament_id(preset_name(product)).",
+  "products": {
+    "3D-Fuel PLA+/Pro Basic": "Pa702881"
+  }
+}
