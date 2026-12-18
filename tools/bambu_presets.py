@@ -3,22 +3,28 @@
 
 Every roll of a product then slices with that product's temps. Colour is per spool and never part of a preset.
 
-Format: a user preset exported from Bambu Studio 2.9 ("from": "User", "inherits" a Generic system preset, string
-lists for the values). Each preset sets the Textured PEI plate temps (initial + other layers) from Spoolman's
-`settings_bed_temp` and the nozzle temps (initial + other) from `settings_extruder_temp`; the rest is the base's.
+Format (IN-1828): a full standalone ("root") user preset, the shape Bambu Studio's AMS slot dialog lists in LAN mode
+and its AMS sync can match: "inherits": "", every key present, "<name> @BBL P1S", filament_vendor,
+compatible_printers, and its own filament_id ("P" + 7 hex, as Studio's "Create filament" makes it). A preset that
+inherits a system preset can't be picked there: Studio gives it the parent's id (GFL99/GFG99).
+The values are the Generic system preset's, flattened from its inherits chain in Bambu Studio's own profiles folder
+(--bbl-profiles, e.g. BambuStudio.app/Contents/Resources/profiles/BBL/filament); on top, the Textured PEI plate temps
+(initial + other layers) from Spoolman's `settings_bed_temp` and the nozzle temps (initial + other) from
+`settings_extruder_temp`.
 
 No guessing: a product is skipped (with a reason) when a temp is missing, its colours disagree, the material has no
 Generic base here, the diameter isn't 1.75 mm, or it's a Bambu Lab product (Studio has system presets for those).
-A name that already exists (in --existing-dir or the output folder) is never overwritten.
+A name or filament id that already exists (in --existing-dir or the output folder) is never reused.
 
-    python3 tools/bambu_presets.py --spoolman-url http://YOUR_SPOOLMAN_IP:7912 --list
+    python3 tools/bambu_presets.py --spoolman-url http://YOUR_SPOOLMAN_IP:7912 --bbl-profiles DIR --list
     python3 tools/bambu_presets.py --spoolman-url http://YOUR_SPOOLMAN_IP:7912 --out DIR \\
-        --product "Overture PLA Basic" [--product ...] [--existing-dir DIR ...]
+        --bbl-profiles DIR --product "Overture PLA Basic" [--product ...] [--existing-dir DIR ...]
 
 Bambu Studio: File > Import > Import Configs..., pick the written .json files.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -28,6 +34,11 @@ import urllib.request
 STUDIO_VERSION = "2.9.0.93"          # the version the reference export carried
 EXTRUDER_VARIANT = "Direct Drive Standard"
 DIAMETER = 1.75
+PRINTER = "Bambu Lab P1S 0.4 nozzle"
+NAME_SUFFIX = " @BBL P1S"
+# The system preset's own identity: never copied into a user preset.
+_SYSTEM_ONLY = ("type", "name", "inherits", "from", "setting_id", "instantiation", "description", "filament_id",
+                "base_id", "compatible_printers", "compatible_printers_condition")
 
 # Generic system preset per material family; whole-word match on the Spoolman material.
 _BASES = (
@@ -89,7 +100,33 @@ def _base(material, line=""):
     return found.pop() if len(found) == 1 else ""
 
 
-def build_preset(product):
+def flatten(profiles_dir, name, _seen=()):
+    """A system preset with its inherits chain resolved (the child's keys win), or None if a link is missing."""
+    if name in _seen or len(_seen) > 20:
+        return None
+    try:
+        with open(os.path.join(profiles_dir, name + ".json")) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    parent = data.get("inherits")
+    if not parent:
+        return data
+    base = flatten(profiles_dir, parent, _seen + (name,))
+    return None if base is None else {**base, **data}
+
+
+def preset_name(product_name):
+    """Studio names the preset's file after it and turns "/" into "-" itself."""
+    return re.sub(r"[/\\:]", "-", product_name)
+
+
+def filament_id(prefix):
+    """Studio's "Create filament" id: "P" + the first 7 hex of md5(the name before " @")."""
+    return "P" + hashlib.md5(prefix.encode()).hexdigest()[:7]
+
+
+def build_preset(product, profiles_dir):
     """One product -> (preset dict, "") or (None, reason)."""
     if product["vendor"].lower() == "bambu lab":
         return None, "bambu_system_preset"
@@ -102,28 +139,39 @@ def build_preset(product):
         return None, "missing_temps"
     if len(product["beds"]) != 1 or len(product["nozzles"]) != 1:
         return None, "temps_differ"
+    values = flatten(profiles_dir, base)
+    if values is None:
+        return None, "base_profile_missing"
     bed, nozzle = str(int(next(iter(product["beds"])))), str(int(next(iter(product["nozzles"]))))
-    name = product["name"]
-    return {
+    prefix = preset_name(product["name"])
+    name = prefix + NAME_SUFFIX
+    preset = {k: v for k, v in values.items() if k not in _SYSTEM_ONLY}
+    preset.update({
+        "compatible_printers": [PRINTER],
+        "compatible_printers_condition": "",
         "filament_extruder_variant": [EXTRUDER_VARIANT],
+        "filament_id": filament_id(prefix),
         "filament_settings_id": [name],
+        "filament_vendor": [product["vendor"]],
         "from": "User",
-        "inherits": base,
+        "inherits": "",
         "name": name,
         "nozzle_temperature": [nozzle],
         "nozzle_temperature_initial_layer": [nozzle],
         "textured_plate_temp": [bed],
         "textured_plate_temp_initial_layer": [bed],
         "version": STUDIO_VERSION,
-    }, ""
+    })
+    return preset, ""
 
 
 def file_name(name):
-    return re.sub(r"[/\\:]", "-", name) + ".json"
+    return preset_name(name) + ".json"
 
 
-def _existing_names(dirs):
-    names = set()
+def _existing(dirs):
+    """(names, filament ids) of the presets already in dirs."""
+    names, ids = set(), set()
     for d in dirs:
         for fn in os.listdir(d):
             if not fn.endswith(".json"):
@@ -131,33 +179,40 @@ def _existing_names(dirs):
             names.add(fn[:-5])
             try:
                 with open(os.path.join(d, fn)) as fh:
-                    names.add(str(json.load(fh).get("name") or ""))
+                    data = json.load(fh)
             except (OSError, ValueError):
-                pass
-    return names
+                continue
+            if isinstance(data, dict):
+                names.add(str(data.get("name") or ""))
+                ids.add(str(data.get("filament_id") or ""))
+    return names, ids - {"", "null"}
 
 
-def generate(spools, approved, out_dir, existing_dirs=()):
+def generate(spools, approved, out_dir, existing_dirs=(), profiles_dir=""):
     """Write the approved products' presets to out_dir. Returns {"written": [...], "skipped": {name: reason}}."""
     products = group_products(spools)
     os.makedirs(out_dir, exist_ok=True)
-    existing = _existing_names(list(existing_dirs) + [out_dir])
+    existing, ids = _existing(list(existing_dirs) + [out_dir])
     written, skipped = [], {}
     for name in approved:
         if name not in products:
             skipped[name] = "no_such_product"
             continue
-        preset, why = build_preset(products[name])
+        preset, why = build_preset(products[name], profiles_dir)
         if why:
             skipped[name] = why
             continue
-        if name in existing or file_name(name)[:-5] in existing:
+        if preset["name"] in existing or file_name(preset["name"])[:-5] in existing:
             skipped[name] = "preset_exists"
             continue
-        path = os.path.join(out_dir, file_name(name))
+        if preset["filament_id"] in ids:
+            skipped[name] = "filament_id_clash"
+            continue
+        path = os.path.join(out_dir, file_name(preset["name"]))
         with open(path, "x") as fh:          # "x": never overwrite, even in a race
             json.dump(preset, fh, indent=4, sort_keys=True)
             fh.write("\n")
+        ids.add(preset["filament_id"])
         written.append(name)
     return {"written": written, "skipped": skipped}
 
@@ -175,17 +230,19 @@ def main(argv=None):
     ap.add_argument("--product", action="append", default=[], help="an approved product name (repeat)")
     ap.add_argument("--out", help="folder the presets are written to")
     ap.add_argument("--existing-dir", action="append", default=[], help="exported presets that must not be replaced")
+    ap.add_argument("--bbl-profiles", required=True,
+                    help="Bambu Studio's profiles/BBL/filament folder (the Generic chains)")
     a = ap.parse_args(argv)
     spools = _fetch_spools(a.spoolman_url)
     if a.list:
         for name, p in sorted(group_products(spools).items()):
-            _, why = build_preset(p)
+            _, why = build_preset(p, a.bbl_profiles)
             print(f"{name} | spools={p['spools']} | bed={sorted(p['beds'], key=str)} | "
                   f"nozzle={sorted(p['nozzles'], key=str)} | {why or 'ok'}")
         return 0
     if not a.out or not a.product:
         ap.error("--out and at least one --product are needed (or --list)")
-    report = generate(spools, a.product, a.out, a.existing_dir)
+    report = generate(spools, a.product, a.out, a.existing_dir, a.bbl_profiles)
     for name in report["written"]:
         print(f"WROTE {name}")
     for name, why in report["skipped"].items():
