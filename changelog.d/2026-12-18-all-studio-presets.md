@@ -1,0 +1,2 @@
+### Changed
+- `studio_presets.json` lists all 12 products whose Bambu Studio preset is now imported (IN-1828): 3D-Fuel PLA+/Pro Basic (12-17) and, from the 12-18 import ("There are 11 configs imported"), ANYCUBiC PLA+, Inland PLA+ Pro, Insignia PLA Basic, Marswork PLA Basic, Numakers PLA+ Basic, Overture Matte PLA, Overture PETG Basic, Overture PETG Transparent, Overture PLA Basic, Sunlu PLA and Sunlu PLA Matte Dual-Color. A non-RFID bind of any of them sets the tray to its product preset id; other products keep the generic id.
