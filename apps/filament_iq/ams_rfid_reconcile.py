@@ -192,9 +192,40 @@ def _is_bambu_vendor(spool: dict) -> bool:
     return _vendor_name(spool).lower() == "bambu lab"
 
 
+_USER_PRESET_ID = re.compile(r"P[0-9A-F]{7}")
+
+
 def is_generic_filament_id(filament_id: str) -> bool:
-    """True when filament_id is a Bambu generic sentinel (ends in 99)."""
-    return str(filament_id or "").strip().upper().endswith("99")
+    """True when filament_id names a filament profile, not a spool, so it must never pick or enroll a spool:
+    a Bambu generic sentinel (ends in 99), or a Bambu Studio user-preset id ("P" + 7 hex, the product preset the
+    bind sets so Studio shows it; IN-1828). Many spools share one product, like they share GFL99."""
+    fid = str(filament_id or "").strip().upper()
+    return fid.endswith("99") or bool(_USER_PRESET_ID.fullmatch(fid))
+
+
+def lot_identity_key(sig) -> str:
+    """The key a non-RFID lot_nr sig ("type|filament_id|colour") is matched on. When the filament_id names a profile,
+    not a spool (generic ...99 or a Studio user preset, is_generic_filament_id), only type and colour identify the
+    spool: so a spool enrolled under GFL99 still matches once the bind sets its tray to the product's preset id
+    (IN-1828). Specific ids and RFID tray_uuids (no "|") are their own key."""
+    s = str(sig or "").strip()
+    parts = s.split("|")
+    if len(parts) == 3 and is_generic_filament_id(parts[1]):
+        return f"{parts[0]}|~|{parts[2]}"
+    return s
+
+
+def lot_sigs_match(a, b) -> bool:
+    """True when two non-RFID lot_nr sigs can be the same spool: their lot_identity_key is equal, and they don't name
+    two different Studio user presets (two known products in the same colour are two different spools)."""
+    if lot_identity_key(a) != lot_identity_key(b):
+        return False
+    fa, fb = (str(x or "").strip().split("|") for x in (a, b))
+    if len(fa) == 3 and len(fb) == 3:
+        ua, ub = fa[1].upper(), fb[1].upper()
+        if _USER_PRESET_ID.fullmatch(ua) and _USER_PRESET_ID.fullmatch(ub) and ua != ub:
+            return False
+    return True
 
 
 def _is_lot_nr_uuid(lot_nr) -> bool:
@@ -1446,7 +1477,7 @@ class AmsRfidReconcile(FilamentIQBase):
             if loc != "shelf" and not loc.startswith("ams"):
                 continue
             if lot_nr:
-                lotnr_to_spools.setdefault(lot_nr, []).append(spool_id)
+                lotnr_to_spools.setdefault(lot_identity_key(lot_nr), []).append(spool_id)
             uid = self._extract_spool_uid(spool)
             if uid:
                 tag_to_spools.setdefault(uid, []).append(spool_id)
@@ -1910,7 +1941,8 @@ class AmsRfidReconcile(FilamentIQBase):
                 fid_raw = tray_meta.get("filament_id", "")
                 lot_sig = self._build_lot_sig_for_lookup(tray_meta)
                 if lot_sig:
-                    lotnr_nonrfid_ids = list(set(lotnr_to_spools.get(lot_sig, [])))
+                    lotnr_nonrfid_ids = [sid for sid in set(lotnr_to_spools.get(lot_identity_key(lot_sig), []))
+                                         if lot_sigs_match(lot_sig, (spool_index.get(sid) or {}).get("lot_nr"))]
                     # Partial sig prefix fallback: when color missing, match enrolled spools by type|fid| prefix
                     if not lotnr_nonrfid_ids and self._is_partial_lot_sig(lot_sig) and not is_generic_filament_id(lot_sig.split("|")[1] if "|" in lot_sig else ""):
                         prefix_ids = []
@@ -2766,7 +2798,7 @@ class AmsRfidReconcile(FilamentIQBase):
                     sig_fallback_resolved = 0
                     if lot_sig and tray_uuid:
                         # 1) Candidates from lot_nr index (already enrolled with this sig)
-                        sig_candidate_ids = list(set(lotnr_to_spools.get(lot_sig, [])))
+                        sig_candidate_ids = list(set(lotnr_to_spools.get(lot_identity_key(lot_sig), [])))
                         # 2) Unenrolled spools: same search as non-RFID path
                         unenrolled_ids = self._unenrolled_candidates_for_tray(tray_meta, spools, slot)
                         all_sig_ids = list(set(sig_candidate_ids) | set(unenrolled_ids))
@@ -2822,7 +2854,7 @@ class AmsRfidReconcile(FilamentIQBase):
 
                     # If sig fallback ran but was ambiguous or zero candidates -> NEEDS_MANUAL_BIND
                     if lot_sig and tray_uuid:
-                        all_sig_ids = list(set(lotnr_to_spools.get(lot_sig, [])) | set(unenrolled_ids))
+                        all_sig_ids = list(set(lotnr_to_spools.get(lot_identity_key(lot_sig), [])) | set(unenrolled_ids))
                         all_sig_ids = [c for c in all_sig_ids if not self._is_spool_active_in_other_slot(c, slot)]
                         candidate_spool_dicts = [spool_index[c] for c in all_sig_ids if spool_index.get(c) and isinstance(spool_index.get(c), dict)]
                         if len(candidate_spool_dicts) > 1:
@@ -4028,7 +4060,7 @@ class AmsRfidReconcile(FilamentIQBase):
         if _is_lot_nr_uuid(existing_lot_nr):
             return False  # RFID-enrolled spool cannot match non-RFID tray
         if existing_lot_nr and tray_lot_sig:
-            return existing_lot_nr == tray_lot_sig
+            return lot_sigs_match(existing_lot_nr, tray_lot_sig)
         # Spool has no lot_nr yet: compare material + color_hex (normalize material: PLA+ -> PLA, etc.)
         tray_type_norm = self._normalize_material(tray_meta.get("type", ""))
         tray_hex = (str(tray_meta.get("color_hex", "") or "").strip().replace("#", "").lower())
