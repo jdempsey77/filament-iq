@@ -1,6 +1,17 @@
 {
   "_note": "Products whose Bambu Studio user preset is imported (IN-1828). Updated by PR after the import task's write-back. id = studio_preset.filament_id(preset_name(product)).",
   "products": {
-    "3D-Fuel PLA+/Pro Basic": "Pa702881"
+    "3D-Fuel PLA+/Pro Basic": "Pa702881",
+    "ANYCUBiC PLA+": "P37fb761",
+    "Inland PLA+ Pro": "P0d0c633",
+    "Insignia PLA Basic": "Pdb89ca7",
+    "Marswork PLA Basic": "P9cea1cd",
+    "Numakers PLA+ Basic": "P3f26338",
+    "Overture Matte PLA": "P366931c",
+    "Overture PETG Basic": "Pf61f0ac",
+    "Overture PETG Transparent": "P00dc07c",
+    "Overture PLA Basic": "Pfe2cb59",
+    "Sunlu PLA": "Pce65eeb",
+    "Sunlu PLA Matte Dual-Color": "P858e7f2"
   }
 }

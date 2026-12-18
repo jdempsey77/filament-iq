@@ -137,7 +137,29 @@ def test_a_tray_already_on_the_preset_finishes_at_once():
 
 
 def test_unknown_product_keeps_the_generic_id():
-    other = {"name": "PLA Basic Yellow", "material": "PLA", "vendor": {"name": "Overture"}, "color_hex": "C5C912"}
+    # Insignia PLA Matte: no temps in Spoolman, so no preset was made or imported
+    other = {"name": "PLA Matte Yellow", "material": "PLA", "vendor": {"name": "Insignia"}, "color_hex": "C5C912"}
     r = _app(tray_attrs=dict(NEW, color="#FFFFFFFF"), filament=other)
     r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": "auto"}, {})
     assert [c["tray_info_idx"] for c in _sets(r)] == ["GFL99"]
+
+
+# ---- the imported set (IN-1828: 3D-Fuel 12-17, the other 11 on 12-18, "There are 11 configs imported") ----------
+
+IMPORTED = {
+    "3D-Fuel PLA+/Pro Basic": "Pa702881", "ANYCUBiC PLA+": "P37fb761", "Inland PLA+ Pro": "P0d0c633",
+    "Insignia PLA Basic": "Pdb89ca7", "Marswork PLA Basic": "P9cea1cd", "Numakers PLA+ Basic": "P3f26338",
+    "Overture Matte PLA": "P366931c", "Overture PETG Basic": "Pf61f0ac", "Overture PETG Transparent": "P00dc07c",
+    "Overture PLA Basic": "Pfe2cb59", "Sunlu PLA": "Pce65eeb", "Sunlu PLA Matte Dual-Color": "P858e7f2",
+}
+
+
+def test_the_list_is_every_imported_preset():
+    assert studio_preset.known() == IMPORTED
+
+
+def test_bind_of_an_overture_petg_spool_sets_its_preset():
+    petg = {"name": "PETG Basic Black", "material": "PETG", "vendor": {"name": "Overture"}, "color_hex": "C5C912"}
+    r = _app(tray_attrs=dict(NEW, type="PETG", filament_id="GFG99"), filament=petg)
+    r._on_slot_assigned("e", {"slot": 1, "spool_id": 152, "sync_color_hex": "auto"}, {})
+    assert [(c["tray_info_idx"], c["tray_type"]) for c in _sets(r)] == [("Pf61f0ac", "PETG")]
