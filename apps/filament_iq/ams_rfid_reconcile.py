@@ -215,6 +215,19 @@ def lot_identity_key(sig) -> str:
     return s
 
 
+def lot_sigs_match(a, b) -> bool:
+    """True when two non-RFID lot_nr sigs can be the same spool: their lot_identity_key is equal, and they don't name
+    two different Studio user presets (two known products in the same colour are two different spools)."""
+    if lot_identity_key(a) != lot_identity_key(b):
+        return False
+    fa, fb = (str(x or "").strip().split("|") for x in (a, b))
+    if len(fa) == 3 and len(fb) == 3:
+        ua, ub = fa[1].upper(), fb[1].upper()
+        if _USER_PRESET_ID.fullmatch(ua) and _USER_PRESET_ID.fullmatch(ub) and ua != ub:
+            return False
+    return True
+
+
 def _is_lot_nr_uuid(lot_nr) -> bool:
     """True when lot_nr is a 32-char hex UUID (RFID-enrolled); such spools must not match non-RFID trays."""
     s = str(lot_nr or "").strip()
@@ -1928,7 +1941,8 @@ class AmsRfidReconcile(FilamentIQBase):
                 fid_raw = tray_meta.get("filament_id", "")
                 lot_sig = self._build_lot_sig_for_lookup(tray_meta)
                 if lot_sig:
-                    lotnr_nonrfid_ids = list(set(lotnr_to_spools.get(lot_identity_key(lot_sig), [])))
+                    lotnr_nonrfid_ids = [sid for sid in set(lotnr_to_spools.get(lot_identity_key(lot_sig), []))
+                                         if lot_sigs_match(lot_sig, (spool_index.get(sid) or {}).get("lot_nr"))]
                     # Partial sig prefix fallback: when color missing, match enrolled spools by type|fid| prefix
                     if not lotnr_nonrfid_ids and self._is_partial_lot_sig(lot_sig) and not is_generic_filament_id(lot_sig.split("|")[1] if "|" in lot_sig else ""):
                         prefix_ids = []
@@ -4046,7 +4060,7 @@ class AmsRfidReconcile(FilamentIQBase):
         if _is_lot_nr_uuid(existing_lot_nr):
             return False  # RFID-enrolled spool cannot match non-RFID tray
         if existing_lot_nr and tray_lot_sig:
-            return lot_identity_key(existing_lot_nr) == lot_identity_key(tray_lot_sig)
+            return lot_sigs_match(existing_lot_nr, tray_lot_sig)
         # Spool has no lot_nr yet: compare material + color_hex (normalize material: PLA+ -> PLA, etc.)
         tray_type_norm = self._normalize_material(tray_meta.get("type", ""))
         tray_hex = (str(tray_meta.get("color_hex", "") or "").strip().replace("#", "").lower())

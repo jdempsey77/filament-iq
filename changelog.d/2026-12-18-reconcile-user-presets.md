@@ -5,3 +5,4 @@
 ### Fixed (before the bind starts sending preset ids)
 - An unbound non-RFID tray on a preset id no longer takes another same-colour spool off the shelf. On main it moved the spool that was in the slot to Shelf and enrolled the other one; now it keeps the slot's own spool by location.
 - A bound spool enrolled under `GFL99` is no longer seen as a "swap" when its tray switches to the product preset id. On main this unbound the slot.
+- Two different Studio user-preset ids still mean two different products. A spool enrolled under one product's preset never matches a tray on another product's preset of the same colour, and a bound spool of another product is still seen as a swap (`lot_sigs_match`). Only a generic `...99` side (product unknown) falls back to type and colour.

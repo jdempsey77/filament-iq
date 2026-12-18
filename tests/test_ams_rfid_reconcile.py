@@ -7689,3 +7689,65 @@ def test_bound_spool_enrolled_under_gfl99_is_not_a_swap_on_its_preset_tray():
     unbinds = [w for w in r._helper_writes if w.get("entity_id") == f"input_text.ams_slot_{slot}_spool_id"]
     assert unbinds == [] and sm.patches == []
     assert not any("SWAP_DETECTED" in msg for msg, _ in r._log_calls)
+
+
+# ── gate follow-up on 2a5f6e7: two different product preset ids are two different products ────────────────────
+
+@pytest.mark.parametrize("a,b,same", [
+    ("pla|gfl99|c5c912", "pla|pa702881|c5c912", True),    # product unknown on one side: type + colour decide
+    ("pla|pa702881|c5c912", "pla|pa702881|c5c912", True),
+    ("pla|pa702881|c5c912", "pla|pfe2cb59|c5c912", False),  # two known products, same colour: not the same spool
+    ("pla|gfl99|c5c912", "pla|gfl99|c5c912", True),
+    ("pla|gfl99|c5c912", "petg|gfg99|c5c912", False),
+    ("pla|gfl05|c5c912", "pla|gfl05|c5c912", True),
+    ("pla|gfl05|c5c912", "pla|pa702881|c5c912", False),
+])
+def test_lot_sigs_match(a, b, same):
+    assert ams_rfid_reconcile.lot_sigs_match(a, b) is same
+    assert ams_rfid_reconcile.lot_sigs_match(b, a) is same
+
+
+def _two_pass(attrs, spools_fn, slot=4, helper=152):
+    first = TestableReconcile(FakeSpoolman(spools_fn(), []),
+                              _nonrfid_state_map_standalone(slot, attrs, helper_spool_id=helper), args=_DEFAULT_ARGS)
+    first._run_reconcile("test")
+    sig = [w.get("value") for w in first._helper_writes
+           if w.get("entity_id") == f"input_text.ams_slot_{slot}_tray_signature"][-1]
+    sm = FakeSpoolman(spools_fn(), [])
+    r = TestableReconcile(sm, _nonrfid_state_map_standalone(slot, attrs, helper_spool_id=helper, stored_sig=sig,
+                                                            status=STATUS_OK_NONRFID), args=_DEFAULT_ARGS)
+    r._run_reconcile("test")
+    return r, sm
+
+
+def test_bound_spool_of_another_product_on_a_preset_tray_is_a_swap():
+    """Slot 4 is bound to 152, enrolled under another product's preset (pfe2cb59), same colour. The tray now carries
+    Pa702881: a different product is loaded, so it is a swap, as it was before preset ids."""
+    slot = 4
+    attrs = _nonrfid_attrs_standalone(name="3D-Fuel PLA+/Pro", filament_id="Pa702881", tray_type="PLA", color="c5c912")
+    spools = [_spool(152, location="AMS1_Slot4", color_hex="c5c912", vendor_name="Overture", name="Overture PLA Basic",
+                     lot_nr="pla|pfe2cb59|c5c912")]
+    state = _nonrfid_state_map_standalone(slot, attrs, helper_spool_id=152, status=STATUS_OK_NONRFID,
+                                          stored_sig="3d-fuel pla+/pro|pla|pa702881|c5c912")   # tray unchanged
+    r = TestableReconcile(FakeSpoolman(spools, []), state, args=_DEFAULT_ARGS)
+    r._run_reconcile("test")
+    assert any("SWAP_DETECTED" in msg for msg, _ in r._log_calls)
+
+
+def test_unbound_preset_tray_skips_a_spool_of_another_product():
+    """Both spools on the shelf, same type and colour: 160 enrolled under another product's preset, 161 under GFL99
+    (product unknown). The Pa702881 tray may take 161, never 160."""
+    slot = 4
+    attrs = _nonrfid_attrs_standalone(name="3D-Fuel PLA+/Pro", filament_id="Pa702881", tray_type="PLA", color="c5c912")
+    spools = [
+        _spool(160, location="Shelf", color_hex="c5c912", vendor_name="Overture", name="Overture PLA Basic",
+               lot_nr="pla|pfe2cb59|c5c912"),
+        _spool(161, location="Shelf", color_hex="c5c912", vendor_name="3D-Fuel", name="3D-Fuel PLA+/Pro Basic",
+               lot_nr="pla|gfl99|c5c912"),
+    ]
+    sm = FakeSpoolman(spools, [])
+    r = TestableReconcile(sm, _nonrfid_state_map_standalone(slot, attrs), args=_DEFAULT_ARGS)
+    r._run_reconcile("test")
+    picked = [w.get("value") for w in r._helper_writes if w.get("entity_id") == f"input_text.ams_slot_{slot}_spool_id"]
+    assert "160" not in picked and not [p for p in sm.patches if p.get("spool_id") == 160]
+    assert picked[-1:] == ["161"]
