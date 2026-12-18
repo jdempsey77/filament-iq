@@ -133,6 +133,8 @@ RFID_STUCK_SECONDS = 60
 # NOT consumed by Jinja). Split by slot type because v1.8.0 SlotPresentationState dispatches
 # RFID-ambiguous and non-RFID-ambiguous to different user-facing states with different action hints.
 AMBIGUOUS_SIG_RFID    = "AMBIGUOUS_SIG_RFID"    # RFID tray: sig-fallback returned >1 candidates
+# IN-1848: the tray still shows the spool that just left the slot (non-RFID trays keep the last set filament)
+UNBOUND_NONRFID_LEFTOVER_TRAY = "NONRFID_LEFTOVER_TRAY"
 AMBIGUOUS_SIG_NONRFID = "AMBIGUOUS_SIG_NONRFID"  # non-RFID tray: lot_nr match returned >1 candidates
 NO_CANDIDATE          = "NO_CANDIDATE"           # Python-internal sentinel, no external consumers
 
@@ -1083,6 +1085,56 @@ class AmsRfidReconcile(FilamentIQBase):
         self._run_reconcile(f"slot_assigned_slot_{slot}", slots_filter=[slot])
 
     # ---- IN-1826: a non-RFID bind sets the printer's tray ------------------------------------------------------------
+    def _leftover_sigs(self) -> dict:
+        """IN-1848: slot -> lot_nr of the non-RFID spool that last left it (tray emptied or unbound). A non-RFID tray
+        keeps the last set filament through a swap, so while it still shows this, it says nothing about what is
+        loaded. In memory: a restart forgets it (the next empty or unbind sets it again)."""
+        if not hasattr(self, "_leftover_tray_sigs"):
+            self._leftover_tray_sigs = {}
+        return self._leftover_tray_sigs
+
+    def _remember_leftover(self, slot, lot_nr):
+        """The spool that left the slot. Any lot_nr is kept: only a tray that matches it (lot_sigs_match) is a
+        leftover, so a blank or an RFID UUID simply never matches and is dropped at the next check."""
+        self._leftover_sigs()[slot] = str(lot_nr or "").strip()
+
+    def _tray_is_leftover(self, slot, lot_sig) -> bool:
+        """True while the tray still shows the spool that left the slot. A tray that changed ends it."""
+        left = self._leftover_sigs().get(slot)
+        if not left or not lot_sig:
+            return False
+        if lot_sigs_match(lot_sig, left):
+            return True
+        self._leftover_sigs().pop(slot, None)
+        return False
+
+    def _unbound_spool_lot_nr(self, spool_id) -> str:
+        """The unbound spool's lot_nr, '' when Spoolman can't say (then nothing is remembered: as before)."""
+        try:
+            spool = self._spoolman_get(f"/api/v1/spool/{spool_id}")
+        except Exception:
+            return ""
+        return str(spool.get("lot_nr") or "") if isinstance(spool, dict) else ""
+
+    def _nonrfid_needs_bind(self, slot, unbound_reason, why, t, tray_meta, status_only, validation_mode):
+        """A non-RFID slot that can't be matched with confidence: helpers to 0, NEEDS_MANUAL_BIND (the HA automation
+        ams_bind_reminder_push sends the mobile push, 30 s debounce)."""
+        status = STATUS_NEEDS_MANUAL_BIND
+        if not status_only:
+            self._set_helper(f"input_text.ams_slot_{slot}_spool_id", "0")
+            self._set_helper(f"input_text.ams_slot_{slot}_expected_spool_id", "0")
+        self._set_helper(f"input_text.ams_slot_{slot}_unbound_reason", unbound_reason)
+        self._set_helper(f"input_text.ams_slot_{slot}_status", status)
+        self._write_presentation_state(slot, unbound_reason, status)
+        self._log_slot_status_change(slot, status, "", 0, tray_meta)
+        t["decision"], t["reason"], t["action"] = "NON_RFID", why, "needs_manual_bind"
+        t["unbound_reason"] = unbound_reason
+        t["final_slot_status"] = status
+        t["final_spool_id"] = 0
+        self._active_run["validation_transcripts"].append(t)
+        if validation_mode:
+            self._log_validation_transcript(t)
+
     def _set_tray_pending(self) -> dict:
         """slot -> token of the newest wait; an older wait for the slot sees a different token and stops."""
         if not hasattr(self, "_set_tray_tokens"):
@@ -1345,6 +1397,7 @@ class AmsRfidReconcile(FilamentIQBase):
             done.append("helpers")
             self._spoolman_patch(f"/api/v1/spool/{expected}", {"location": "Shelf"})
             done.append("location_shelf")
+            self._remember_leftover(slot, self._unbound_spool_lot_nr(expected))
         except Exception as exc:
             return self._bind_answer("unbind", request_id, "error", slot, 0, expected,
                                      f"stopped part way ({type(exc).__name__}: {exc}); done so far is listed", done)
@@ -1754,6 +1807,7 @@ class AmsRfidReconcile(FilamentIQBase):
                     level="INFO",
                 )
                 if tray_empty and helper_spool_id > 0:
+                    self._remember_leftover(slot, (spool_index.get(helper_spool_id) or {}).get("lot_nr"))
                     if not status_only:
                         self._clear_previous_occupant_guarded(slot, 0, spool_index)
                         self._set_helper(f"input_text.ams_slot_{slot}_spool_id", "0")
@@ -1946,6 +2000,13 @@ class AmsRfidReconcile(FilamentIQBase):
                 # ── v4 lot_nr lookup (runs before sentinel skip so enrolled generics still match) ──
                 fid_raw = tray_meta.get("filament_id", "")
                 lot_sig = self._build_lot_sig_for_lookup(tray_meta)
+                if self._tray_is_leftover(slot, lot_sig):
+                    self.log(f"NONRFID_LEFTOVER_TRAY slot={slot} sig={lot_sig} left={self._leftover_sigs()[slot]}: "
+                             f"the tray still shows the spool that left this slot; bind the loaded spool", level="INFO")
+                    self._nonrfid_needs_bind(slot, UNBOUND_NONRFID_LEFTOVER_TRAY, "leftover_tray", t, tray_meta,
+                                             status_only, validation_mode)
+                    unbound += 1
+                    continue
                 if lot_sig:
                     lotnr_nonrfid_ids = [sid for sid in set(lotnr_to_spools.get(lot_identity_key(lot_sig), []))
                                          if lot_sigs_match(lot_sig, (spool_index.get(sid) or {}).get("lot_nr"))]
@@ -2026,22 +2087,8 @@ class AmsRfidReconcile(FilamentIQBase):
                                 f"NONRFID_LOT_NR_AMBIGUOUS slot={slot} sig={lot_sig} candidates={[resolved]} reason=spool_active_in_other_slot",
                                 level="WARNING",
                             )
-                            status = STATUS_NEEDS_MANUAL_BIND
-                            if not status_only:
-                                self._set_helper(f"input_text.ams_slot_{slot}_spool_id", "0")
-                                self._set_helper(f"input_text.ams_slot_{slot}_expected_spool_id", "0")
-                            self._set_helper(f"input_text.ams_slot_{slot}_unbound_reason", AMBIGUOUS_SIG_NONRFID)
-                            self._set_helper(f"input_text.ams_slot_{slot}_status", status)
-                            self._write_presentation_state(slot, AMBIGUOUS_SIG_NONRFID, status)
-                            self._log_slot_status_change(slot, status, "", 0, tray_meta)
-                            # Mobile push owned by ams_bind_reminder_push HA automation (30s debounce)
-                            t["decision"], t["reason"], t["action"] = "NON_RFID", "ambiguous_sig", "needs_manual_bind"
-                            t["unbound_reason"] = AMBIGUOUS_SIG_NONRFID
-                            t["final_slot_status"] = status
-                            t["final_spool_id"] = 0
-                            self._active_run["validation_transcripts"].append(t)
-                            if validation_mode:
-                                self._log_validation_transcript(t)
+                            self._nonrfid_needs_bind(slot, AMBIGUOUS_SIG_NONRFID, "ambiguous_sig", t, tray_meta,
+                                                     status_only, validation_mode)
                             unbound += 1
                             continue
                         from_unenrolled = resolved in set(unenrolled_ids)
