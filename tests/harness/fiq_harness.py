@@ -18,7 +18,17 @@ import zlib
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _APPS = os.path.join(_REPO, "apps")
-if _APPS not in sys.path:
+# IN-1871: prove.sh runs today's harness against the app code of another commit. FIQ_HARNESS_APPS names that
+# commit's exported apps/ directory; it goes first on the path and any filament_iq already imported is dropped.
+_APPS_OVERRIDE = os.environ.get("FIQ_HARNESS_APPS", "").strip()
+if _APPS_OVERRIDE:
+    _APPS = os.path.abspath(_APPS_OVERRIDE)
+    for _m in [m for m in sys.modules if m == "filament_iq" or m.startswith("filament_iq.")]:
+        del sys.modules[_m]
+    if _APPS in sys.path:
+        sys.path.remove(_APPS)
+    sys.path.insert(0, _APPS)
+elif _APPS not in sys.path:
     sys.path.insert(0, _APPS)
 
 # The apps import `hassapi`: tests/conftest.py installs the one fake for every test module (IN-1502). The harness
@@ -203,6 +213,25 @@ class FakeHA:
         self.alerts = []          # {"service", "title", "message", "t"}
         self.summaries = []       # end-of-print summary pushes
         self.service_calls = []
+        # IN-1871: the event bus (listen_event / fire_event), every event fired, and what apps published on the
+        # entities a scenario reads back (the bind result sensor).
+        self.event_listeners = []   # (app, callback, event, kwargs)
+        self.events = []            # {"event", "data", "t", "by"}
+        self.published = []         # {"entity_id", "state", "attributes", "t"}
+        # IN-1871: AppDaemon's default-namespace state cache is lost (its get_states timed out while HA was
+        # starting, live 12-19 14:06). The apps then see no entity: get_state None, entity_exists False, and no
+        # state_changed reaches a listener. HA itself keeps working: services still run.
+        self.cache_lost = False
+        self.printer = None         # FakePrinter, set by the Harness
+
+    # events --------------------------------------------------------------------------------------------
+    def fire_event(self, event, by="", **data):
+        """HA's event bus: every app listening for `event` gets it now, in registration order."""
+        self.events.append({"event": event, "data": dict(data), "t": self.clock.now - EPOCH, "by": by})
+        # HA events still reach AppDaemon when its state cache is lost: only the cache is gone
+        for app, cb, ev, kw in list(self.event_listeners):
+            if ev == event:
+                cb(event, dict(data), kw)
 
     # state ---------------------------------------------------------------------------------------------
     def _derived(self, entity_id):
@@ -272,6 +301,8 @@ class FakeHA:
             new["last_changed"] = self.clock.iso()
         self.entities[entity_id] = new
         new_all = self.get_state(entity_id, "all")
+        if self.cache_lost:
+            return    # AppDaemon can't apply a state_changed to a namespace it never loaded: no callback runs
         for app, cb, ent, attr, kw in list(self.listeners):
             if ent != entity_id:
                 continue
@@ -298,6 +329,8 @@ class FakeHA:
             self.set(kw["entity_id"], "on")
         elif service == "input_boolean/turn_off":
             self.set(kw["entity_id"], "off")
+        elif service == "bambu_lab/set_filament" and self.printer is not None:
+            self.printer.set_filament(**kw)
         elif service in ALERT_SERVICES or service.startswith("notify/"):
             if kw.get("title") in SUMMARY_TITLES:
                 self.summaries.append({"title": kw.get("title"), "message": kw.get("message", "")})
@@ -317,8 +350,9 @@ class FakeHA:
         self.timers = [t for t in self.timers if t[1] != seq]
 
     def drop_app(self, app):
-        """AppDaemon stopping an app: its listeners and timers go away."""
+        """AppDaemon stopping an app: its listeners, event listeners and timers go away."""
         self.listeners = [x for x in self.listeners if x[0] is not app]
+        self.event_listeners = [x for x in self.event_listeners if x[0] is not app]
         self.timers = [t for t in self.timers if t[2] is not app]
 
     def advance_to(self, t_abs):
@@ -344,6 +378,50 @@ def tray_entity(slot):
     return f"sensor.{PREFIX}_ams_{unit}_tray_{idx + 1}"
 
 
+def slot_of_tray(entity_id):
+    for slot in ALL_SLOTS:
+        if tray_entity(slot) == entity_id:
+            return slot
+    return None
+
+
+class FakePrinter:
+    """IN-1871: the P1S side of a tray, as HA's Bambu integration shows it.
+
+    A non-RFID tray has no tag, so the printer can't see which spool is in it: it shows the filament last SET on the
+    tray (by Bambu Studio or `bambu_lab.set_filament`), and keeps showing it through a swap (IN-1848). `last_set`
+    holds that per slot. `set_filament` lands on the tray `set_delay_s` later, as the printer's MQTT report does."""
+
+    FIELDS = ("type", "color", "filament_id", "name")
+
+    def __init__(self, ha, set_delay_s=3.0):
+        self.ha = ha
+        self.set_delay_s = float(set_delay_s)
+        self.last_set = {}          # slot -> {"type", "color", "filament_id", "name"}
+        self.set_calls = []         # {"slot", "fields", "t"}
+
+    def remember(self, slot, attrs):
+        self.last_set[slot] = {k: attrs.get(k, "") for k in self.FIELDS}
+
+    def set_filament(self, entity_id=None, **fields):
+        slot = slot_of_tray(entity_id)
+        if slot is None:
+            raise ValueError(f"fake printer: set_filament on unknown entity {entity_id!r}")
+        self.set_calls.append({"slot": slot, "fields": dict(fields), "t": self.ha.clock.now - EPOCH})
+        color = str(fields.get("tray_color") or "").lstrip("#").upper()
+        shown = {"type": fields.get("tray_type", ""), "color": f"#{color[:6]}{color[6:8] or 'FF'}",
+                 "filament_id": fields.get("tray_info_idx", ""),
+                 "name": f"Generic {fields.get('tray_type', '')}".strip()}
+
+        def land(_kw):
+            self.last_set[slot] = dict(shown)
+            ent = tray_entity(slot)
+            if not self.ha.entities.get(ent, {}).get("attributes", {}).get("empty", True):
+                self.ha.set(ent, shown["name"], dict(shown))
+
+        self.ha.run_in(None, land, self.set_delay_s, {})
+
+
 def _bind_app(cls):
     """Subclass an app so every Hass API call goes to the harness's FakeHA."""
 
@@ -359,12 +437,18 @@ def _bind_app(cls):
             self.logs = []
 
         def get_state(self, entity_id=None, attribute=None, **kw):
+            if self._ha.cache_lost:     # IN-1871: AppDaemon's state cache is empty
+                return None
             return self._ha.get_state(entity_id, attribute)
 
         def entity_exists(self, entity_id, namespace=None, **kw):
+            if self._ha.cache_lost:
+                return False
             return entity_id in self._ha.entities
 
         def set_state(self, entity_id, state=None, attributes=None, **kw):
+            self._ha.published.append({"entity_id": entity_id, "state": state, "attributes": dict(attributes or {}),
+                                       "t": self._ha.clock.now - EPOCH})
             self._ha.set(entity_id, state, attributes)
 
         def listen_state(self, callback, entity=None, attribute=None, **kw):
@@ -372,7 +456,12 @@ def _bind_app(cls):
             return f"listen_{len(self._ha.listeners)}"
 
         def listen_event(self, callback, event=None, **kw):
-            return "event_listener"
+            # IN-1871: events reach the apps (bind/unbind requests, FILAMENT_IQ_SLOT_ASSIGNED, homeassistant_started)
+            self._ha.event_listeners.append((self, callback, event, kw))
+            return f"event_listener_{len(self._ha.event_listeners)}"
+
+        def fire_event(self, event, **data):
+            self._ha.fire_event(event, by=self.name, **data)
 
         def run_in(self, callback, delay, **kw):
             return self._ha.run_in(self, callback, delay, kw)
@@ -416,6 +505,9 @@ class Harness:
         self.current_print = None
         self.spoolman = FakeSpoolman(self)
         self.ha = FakeHA(self.clock, self.spoolman)
+        self.printer = FakePrinter(self.ha, scenario.get("printer_set_delay_s", 3.0))
+        self.ha.printer = self.printer
+        self._requests = 0
         self.cache_dir = os.path.join(self.tmp, "ha-bambulab", "prints", "cache")
         os.makedirs(self.cache_dir, exist_ok=True)
         self.data_dir = os.path.join(self.tmp, "data")
@@ -453,8 +545,22 @@ class Harness:
                 for h in ("expected_spool_id", "expected_color_hex", "status", "unbound_reason", "tray_signature",
                           "rfid_pending_until", "presentation_state"):
                     ha.set(f"input_text.ams_slot_{slot}_{h}", "0" if h == "expected_spool_id" else "")
+            # IN-1871: the last print ended an hour ago, so a bind/unbind isn't held by the 5 min post-print settle
+            ha.entities["input_boolean.filament_iq_print_active"]["last_changed"] = (
+                _real_datetime.datetime.fromtimestamp(self.clock.now - 3600, _real_datetime.timezone.utc).isoformat())
+        for s in self.sc.get("spools", []):     # IN-1871: spools in Spoolman only (on the shelf, not loaded)
+            self._add_spool(s)
         for s in self.sc.get("slots", []):
             self._load_slot(s)
+
+    def _add_spool(self, s):
+        material = s.get("material", "PLA")
+        color = _hex(s.get("color", "FFFFFF"))
+        filament = {"id": int(s.get("filament_db_id", 1000 + zlib.crc32(f"{material}|{color}".encode()) % 1000)),
+                    "name": s.get("name", f"Fake {material} {color}"), "material": material,
+                    "color_hex": color, "vendor": {"name": "Fake"}}
+        self.spoolman.add(int(s["spool_id"]), float(s.get("spoolman_remaining_g", 800)),
+                          float(s.get("initial_g", 1000)), filament, s.get("lot_nr", ""), s.get("location", "Shelf"))
 
     @staticmethod
     def _empty_tray_attrs():
@@ -479,6 +585,8 @@ class Harness:
             lot_nr = f"{material}|{filament_id}|{color}"
             if self.reconcile_on:      # reconcile's own lot_nr format (_build_lot_sig): lower case
                 lot_nr = lot_nr.lower()
+        if "lot_nr" in s:              # IN-1871: e.g. "" for an unenrolled spool (the live IN-1848 case)
+            lot_nr = s["lot_nr"]
         filament = {"id": int(s.get("filament_db_id", 1000 + zlib.crc32(f"{material}|{color}".encode()) % 1000)),
                     "name": s.get("name", f"Fake {material} {color}"), "material": material,
                     "color_hex": color, "vendor": {"name": "Fake"}}
@@ -493,6 +601,7 @@ class Harness:
                           "remain": int(s["remain"]), "tray_weight": tray_weight})
         else:
             attrs.update({"tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1, "tray_weight": 0})
+            self.printer.remember(slot, attrs)     # the filament set on this tray (Studio / a bind)
         self.ha.set(tray_entity(slot), filament["name"], attrs, replace_attributes=True)
         self.ha.set(f"input_text.ams_slot_{slot}_spool_id", str(spool_id))
         if self.reconcile_on:          # the helpers as reconcile leaves a bound slot
@@ -651,7 +760,44 @@ class Harness:
             self._stop_apps()
             self.ha.advance_to(self.clock.now + float(ev.get("down_s", 30)))
             self.restarts += 1
+            self.ha.cache_lost = False      # IN-1871: a fresh AppDaemon loads HA's states again (live 12-19 14:50)
             self._start_apps()
+        elif kind == "ha_restart":
+            # IN-1871: HA core restarts. AppDaemon loses the connection, reconnects, and restarts every app
+            # ("Processing restart for plugin namespace 'default'"). `set` = helper values HA comes back with.
+            # cache_lost: AppDaemon's get_states timed out while HA was starting, so its state cache stays empty
+            # (live 12-19 14:06-14:50) until AppDaemon itself restarts.
+            self._stop_apps()
+            for ent, val in (ev.get("set") or {}).items():
+                ha.set(ent, val)
+            self.ha.advance_to(self.clock.now + float(ev.get("down_s", 60)))
+            self.ha.cache_lost = bool(ev.get("cache_lost", False))
+            self.restarts += 1
+            self._start_apps()
+            ha.fire_event("homeassistant_started")
+        elif kind == "load":
+            # IN-1871: a non-RFID spool is pushed into the slot. The printer can't see which spool it is: the tray
+            # reads loaded with the filament last set on it (IN-1848), unless `shows` gives what it reads instead.
+            slot = int(ev["slot"])
+            shown = dict(ev.get("shows") or self.printer.last_set.get(slot) or {})
+            attrs = {"empty": False, "active": False, "tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1,
+                     "tray_weight": 0, "remain_enabled": True, "type": "", "color": "#00000000", "name": "",
+                     "filament_id": ""}
+            attrs.update(shown)
+            ha.set(tray_entity(slot), attrs.get("name") or "Unknown", attrs, replace_attributes=True)
+        elif kind in ("bind", "unbind"):
+            # IN-1871: what print-ops' slot bind / unbind fires (ui/slot_bind.py): HA event, answer on the result
+            # sensor. expected_spool_id defaults to the slot's current helper (what the page showed).
+            slot = int(ev["slot"])
+            self._requests += 1
+            payload = {"request_id": ev.get("request_id", f"harness{self._requests}"), "slot": slot,
+                       "expected_spool_id": int(ev.get("expected_spool_id", self.ha._spool_id(slot)))}
+            if kind == "bind":
+                payload["spool_id"] = int(ev["spool_id"])
+                if "sync_color_hex" in ev:
+                    payload["sync_color_hex"] = ev["sync_color_hex"]
+            ha.fire_event(getattr(_reconcile_mod, "SLOT_BIND_EVENT", "FILAMENT_IQ_BIND_REQUEST") if kind == "bind"
+                          else getattr(_reconcile_mod, "SLOT_UNBIND_EVENT", "FILAMENT_IQ_UNBIND_REQUEST"), **payload)
         elif kind == "tray":
             # IN-1804: set any tray attributes directly (remain, tag_uid, tray_uuid, empty, ...); `state` too.
             attrs = dict(ev.get("attributes") or {})
@@ -716,9 +862,21 @@ class Harness:
         except (OSError, ValueError):
             ledger = {}
         owed = {int(k): round(sum(float(o["g"]) for o in v.get("owed", [])), 2) for k, v in ledger.items()}
+        # IN-1871: what the slot looks like after everything (helpers, tray), every bind/unbind answer, the logs
+        helpers = {}
+        for slot in ALL_SLOTS:
+            helpers[slot] = {k[len(f"input_text.ams_slot_{slot}_"):]: v["state"] for k, v in self.ha.entities.items()
+                             if k.startswith(f"input_text.ams_slot_{slot}_")}
+        trays = {slot: dict(self.ha.entities[tray_entity(slot)]["attributes"]) for slot in ALL_SLOTS}
+        bind_entity = getattr(_reconcile_mod, "SLOT_BIND_RESULT_ENTITY", "sensor.filament_iq_slot_bind_result")
+        bind_results = [dict(p["attributes"], outcome=p["state"]) for p in self.ha.published
+                        if p["entity_id"] == bind_entity]
+        status = (self.ha.entities.get("input_text.filament_iq_reconciler_status") or {}).get("state")
         return {"charged": charged, "per_print": per_print, "methods": methods, "spools": spools,
                 "alerts": list(self.ha.alerts), "writes": list(self.spoolman.writes),
-                "owed": owed, "disagree": sorted(int(k) for k in ledger)}
+                "owed": owed, "disagree": sorted(int(k) for k in ledger),
+                "helpers": helpers, "trays": trays, "bind_results": bind_results, "reconciler_status": status,
+                "set_filament": list(self.printer.set_calls), "logs": self.all_logs()}
 
     def all_logs(self):
         """(t, app name, level, message) for every app instance, including those stopped by a restart, in t order."""
@@ -829,6 +987,41 @@ def check(scenario, res):
         got, want = res.get("disagree", []), sorted(int(x) for x in exp["disagree"])
         if got != want:
             bad.append(f"open Disagree records {got}, expected {want}")
+    # IN-1871 world expectations ------------------------------------------------------------------------------
+    for slot, want in (exp.get("helpers") or {}).items():          # {"4": {"spool_id": "130", "status": "OK"}}
+        got = res["helpers"].get(int(slot), {})
+        for k, v in want.items():
+            if str(got.get(k)) != str(v):
+                bad.append(f"slot {slot}: helper {k} = {got.get(k)!r} after, expected {v!r}")
+    for slot, want in (exp.get("tray") or {}).items():             # {"4": {"color": "#D02020FF"}}
+        got = res["trays"].get(int(slot), {})
+        for k, v in want.items():
+            if str(got.get(k, "")).upper() != str(v).upper():
+                bad.append(f"slot {slot}: tray {k} = {got.get(k)!r} after, expected {v!r}")
+    if exp.get("bind_results") is not None:                        # [{"action": "bind", "outcome": "ok"}, ...]
+        got = res["bind_results"]
+        want = exp["bind_results"]
+        if len(got) != len(want):
+            bad.append(f"{len(got)} bind/unbind answer(s), expected {len(want)}: "
+                       + "; ".join(f"{r.get('action')} {r.get('outcome')} ({r.get('why')})" for r in got))
+        for i, (g, w) in enumerate(zip(got, want)):
+            for k, v in w.items():
+                if str(g.get(k)) != str(v):
+                    bad.append(f"answer {i + 1} ({g.get('action')}): {k} = {g.get(k)!r}, expected {v!r}"
+                               + (f" (why: {g.get('why')})" if g.get("why") else ""))
+    for pat in exp.get("logs_absent", []):                         # regexes no app log line may match
+        hits = [f"t={t:.0f} {n}: {m}" for t, n, _, m in res["logs"] if re.search(pat, m)]
+        if hits:
+            bad.append(f"log line matching {pat!r} (must not happen): {hits[0]}" + (f" (+{len(hits) - 1})"
+                                                                                 if len(hits) > 1 else ""))
+    for pat in exp.get("logs_present", []):
+        if not any(re.search(pat, m) for _, _, _, m in res["logs"]):
+            bad.append(f"no log line matching {pat!r}")
+    if exp.get("reconciler_status_not") is not None:
+        st = str(res.get("reconciler_status") or "")
+        for word in exp["reconciler_status_not"]:
+            if word.lower() in st.lower():
+                bad.append(f"reconciler status {st!r} after, must not read {word!r}")
     allowed = [a.lower() for a in exp.get("alerts", [])]
     optional = [a.lower() for a in exp.get("alerts_allowed", [])]    # may be sent, not required
     for a in res["alerts"]:

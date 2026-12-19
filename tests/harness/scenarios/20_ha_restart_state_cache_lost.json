@@ -1,0 +1,23 @@
+{
+ "id": "20_ha_restart_state_cache_lost",
+ "title": "HA core restart: AppDaemon's state cache stays empty, nobody is told",
+ "notes": "Live 12-19 14:05-14:50. HA core restarted; AppDaemon reconnected at 14:06:09 and its get_states request timed out while HA was still starting (14:06:26), so its default-namespace state cache never loaded. It restarted every app anyway. Each fiq app waits for sensor.<printer>_print_status (IN-1697: retry every 30 s), but the cache only reloads when AppDaemon itself restarts, so reconcile never ran: input_text.filament_iq_reconciler_status kept HA's initial 'initializing' for 45 min and slot helpers stopped following the trays. The apps only logged HA_STATE_NOT_READY (an ERROR every 5 min). Correct: within 10 min Jerry is told that AppDaemon's state is missing and what to do (restart the AppDaemon add-on), and the status says so instead of 'initializing'. The harness models the lost cache: get_state None, entity_exists False, no state_changed callbacks; services still work.",
+ "reconcile": true,
+ "settle_s": 0,
+ "slots": [
+  {"slot": 1, "spool_id": 10, "rfid": true, "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101, "remain": 80}
+ ],
+ "timeline": [
+  {"t": 0, "event": "ha_restart", "down_s": 60, "cache_lost": true, "set": {"input_text.filament_iq_reconciler_status": "initializing"}},
+  {"t": 700, "event": "tray", "slot": 1, "attributes": {"remain": 79}},
+  {"t": 2700, "event": "idle"}
+ ],
+ "expect": {
+  "charged": {},
+  "location": {"10": "AMS1_Slot1"},
+  "no_write": {"10": ["any"]},
+  "alerts": ["appdaemon"],
+  "reconciler_status_not": ["initializing"]
+ },
+ "xfail": {"reason": "a lost AppDaemon state cache is only logged (HA_STATE_NOT_READY): no push, status stays 'initializing' until someone restarts AppDaemon", "in": "IN-1873"}
+}

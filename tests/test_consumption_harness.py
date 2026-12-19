@@ -20,7 +20,7 @@ import fiq_harness  # noqa: E402
 
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
 _EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
-           "end", "restart", "tray", "remove"}
+           "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart"}  # IN-1871: the last four
 
 
 def _load(path):

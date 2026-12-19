@@ -96,6 +96,56 @@ Events: `print_start` (task name, gcode file, print weight, status prepare → r
 
 After the last event the clock runs `settle_s` (300) more seconds so the 60 s RFID reconcile fires.
 
+### The print-path world (IN-1871)
+
+IN-1871 grows the harness into the whole print path, so a print bug Jerry hits becomes a scenario first. Slice 1
+(filament-iq only) adds:
+
+- **Events reach the apps.** `listen_event` / `fire_event` go through one fake bus (`FakeHA.fire_event`, every
+  event recorded in `ha.events`), so the bind/unbind requests, `FILAMENT_IQ_SLOT_ASSIGNED` and `homeassistant_started`
+  run the real handlers. What an app publishes with `set_state` is recorded too (`ha.published`).
+- **A fake printer** (`FakePrinter`). A non-RFID tray has no tag, so the printer shows the filament last SET on it
+  and keeps showing it through a swap (IN-1848): `printer.last_set` per slot. `bambu_lab.set_filament` lands on the
+  tray `printer_set_delay_s` (3) seconds later, as the printer's report does, so reconcile's read-back runs for real.
+- **AppDaemon's lost state cache.** `ha_restart` with `cache_lost: true` is the live 12-19 14:06 case: the apps see no
+  entity (get_state None, entity_exists False, no state_changed callback) while HA's services still work. An AppDaemon
+  `restart` loads the cache again.
+- **Spools on the shelf**: top-level `spools` (in Spoolman, not loaded: `spool_id`, `material`, `color`,
+  `spoolman_remaining_g`, `location`, `lot_nr`). A `slots` entry may set `lot_nr` (`""` = never enrolled). With
+  reconcile on, the last print ended an hour before the timeline, so a bind isn't held by the 5 min settle.
+
+New events:
+- `load` (`slot`, optional `shows`): a non-RFID spool goes in. The tray reads loaded with the printer's `last_set`
+  filament for the slot, or the attributes in `shows`.
+- `bind` (`slot`, `spool_id`, optional `expected_spool_id`, `sync_color_hex`, `request_id`) / `unbind` (`slot`): what
+  print-ops' slot bind fires (`FILAMENT_IQ_BIND_REQUEST` / `_UNBIND_REQUEST`). `expected_spool_id` defaults to the
+  slot's helper, as the page shows it.
+- `ha_restart` (optional `down_s` 60, `cache_lost`, `set`: `{entity: value}` HA comes back with, e.g. the reconciler
+  status's `initial: initializing`): every app is stopped, then restarted after `down_s`, then `homeassistant_started`.
+
+New expectations:
+- `helpers`: `{"4": {"spool_id": "130", "status": "..."}}`, the slot's `input_text.ams_slot_N_*` values after.
+- `tray`: `{"4": {"color": "#D02020FF"}}`, tray attributes after (case ignored).
+- `bind_results`: every bind/unbind answer on `sensor.filament_iq_slot_bind_result`, in order, each a subset match
+  (`{"action": "bind", "outcome": "ok"}`); the count must match too.
+- `logs_present` / `logs_absent`: regexes over every app log line (DEBUG included).
+- `reconciler_status_not`: words `input_text.filament_iq_reconciler_status` must not contain after.
+
+### Proving a scenario against real commits (`prove.sh`)
+
+```bash
+tests/harness/prove.sh 19_nonrfid_swap_leftover_tray 23b8818 a0f0958
+```
+
+It runs today's harness and scenario against the `apps/` of each ref (`git archive` into a new directory under
+`$TMPDIR`; `FIQ_HARNESS_APPS` points the harness at it), with `--runxfail`. Exit 0 only when the pre-fix ref FAILS
+and the fix ref PASSES; the pre-fix mismatches are printed, so the output shows what the bug looked like. Set
+`PYTHON` for the interpreter, `PROVE_VERBOSE=1` for the fix run's mismatches too. Old app code must still take the
+harness's app args: a ref from before an arg existed can give ERROR.
+
+**Rule (IN-1871): every print bug Jerry hits becomes a scenario first. A fix PR carries `prove.sh` output: FAIL at
+the commit before it, PASS with it.** A bug not fixed yet keeps its scenario as a strict `xfail` with its IN id.
+
 ## "Should NOT write" (`expect.no_write`, IN-1804)
 
 `no_write` maps a spool to the writes it must never receive, across the whole scenario (startup and settle
