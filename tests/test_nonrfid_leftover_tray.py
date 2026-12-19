@@ -189,3 +189,70 @@ def test_a_pending_stored_signature_still_counts():
     _tray(r, YELLOW)
     spool_ids, statuses = _settle(r)
     assert "152" not in spool_ids and statuses[-1:] == [STATUS_NEEDS_MANUAL_BIND]
+
+
+# ---- IN-1851: the leftover survives an AppDaemon restart ----------------------------------------------------------
+
+def _restart(r):
+    """A new app instance on the same HA state and Spoolman (AppDaemon restart: memory gone, data dir kept)."""
+    n = h.TestableReconcile(r._spoolman, dict(r._state_map), args=h._DEFAULT_ARGS)
+    n._print_active_entity = PRINT_ACTIVE
+    n.fire_event = lambda *a, **k: None
+    n.set_state = lambda *a, **k: None
+    return n
+
+
+def test_the_leftover_survives_a_restart():
+    r = _bound_then_empty()                                    # 152 out, unenrolled (the live case)
+    r = _restart(r)
+    _tray(r, YELLOW)                                           # 130 in, tray still 152's yellow
+    spool_ids, statuses = _settle(r)
+    assert "152" not in spool_ids and statuses[-1:] == [STATUS_NEEDS_MANUAL_BIND]
+
+
+def test_an_unbind_survives_a_restart():
+    r = _app(YELLOW, _spools())
+    _settle(r)
+    mark = len(r._helper_writes)
+    r._on_unbind_request(SLOT_UNBIND_EVENT, {"request_id": "req-1", "slot": SLOT, "expected_spool_id": 152}, {})
+    _apply(r, mark)
+    r = _restart(r)
+    spool_ids, statuses = _settle(r)
+    assert "152" not in spool_ids and statuses[-1:] == [STATUS_NEEDS_MANUAL_BIND]
+
+
+def test_a_changed_tray_ends_the_leftover_for_good():
+    """Once the tray changed, a restart doesn't bring the old leftover back."""
+    r = _bound_then_empty()
+    _tray(r, RED)
+    _settle(r)                                                 # red: 130 bound, leftover ended
+    r._state_map[f"input_text.ams_slot_{SLOT}_spool_id"] = "0"
+    r._state_map[f"input_text.ams_slot_{SLOT}_expected_spool_id"] = "0"
+    r = _restart(r)
+    _tray(r, YELLOW)                                           # yellow again, but not "the tray that was left"
+    _, statuses = _settle(r)
+    assert STATUS_NEEDS_MANUAL_BIND not in statuses
+
+
+@pytest.mark.parametrize("body", ["not json", "[]", '{"4": 5}', '{"x": "sig"}'])
+def test_a_broken_file_means_no_leftover(body, tmp_path):
+    r = _app(YELLOW, _spools())
+    data = tmp_path / "fiq-data"                               # conftest: this test's default data dir
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "leftover_tray.json").write_text(body)
+    r = _restart(r)
+    r._state_map[f"input_text.ams_slot_{SLOT}_spool_id"] = "0"
+    r._state_map[f"input_text.ams_slot_{SLOT}_expected_spool_id"] = "0"
+    _settle(r)
+    assert _helper(r, "spool_id") == "152"                     # as with no file: the fresh-start match
+
+
+def test_the_leftover_file_goes_in_the_configured_data_dir(tmp_path):
+    """apps.yaml data_dir wins over the default (the same folder the notification registry uses)."""
+    r = _app(YELLOW, _spools())
+    r.args = dict(r.args, data_dir=str(tmp_path / "configured"))
+    _settle(r)
+    _tray(r, YELLOW, state="empty")
+    _settle(r, runs=1)
+    assert (tmp_path / "configured" / "leftover_tray.json").exists()
+    assert not (tmp_path / "fiq-data" / "leftover_tray.json").exists()

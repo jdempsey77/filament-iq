@@ -207,12 +207,14 @@ class FilamentIQBase(hass.Hass):
         except Exception as exc:
             self.log(f"FIQ_PAUSE_DISMISS_FAILED error={exc}", level="WARNING")
 
-    def _fiq_registry_path(self) -> str:
+    def fiq_data_dir(self) -> str:
+        """The app's data dir: args data_dir, else FIQ_DEFAULT_DATA_DIR (the AppDaemon add-on's own data folder)."""
         data_dir = str(self.args.get("data_dir", "") or "").strip().rstrip("/")
-        if not data_dir:
-            data_dir = self.FIQ_DEFAULT_DATA_DIR
+        return data_dir or self.FIQ_DEFAULT_DATA_DIR
+
+    def _fiq_registry_path(self) -> str:
         name = str(getattr(self, "name", "") or "app")
-        return os.path.join(data_dir, f"active_notifications_{name}.json")
+        return os.path.join(self.fiq_data_dir(), f"active_notifications_{name}.json")
 
     def _fiq_ensure_registry_loaded(self) -> None:
         if getattr(self, "_fiq_registry", None) is None:
