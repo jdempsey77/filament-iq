@@ -237,13 +237,24 @@ def _is_lot_nr_uuid(lot_nr) -> bool:
     return bool(s and re.fullmatch(r"[0-9a-fA-F]{32}", s))
 
 
+def tray_is_empty(tray_state, attrs) -> bool:
+    """IN-1864: is this AMS slot empty? `exists` (home-assistant-config's ha-bambulab patch: the AMS tray_exist_bits
+    mask) decides when it is reported: true = a spool is in, even with no filament type set (a P1S then reads
+    state "Empty", empty: true); false = no spool. Without it (unpatched, or not reported yet): state "Empty" or
+    empty: true, as before."""
+    exists = (attrs or {}).get("exists")
+    if exists is True or exists is False:
+        return not exists
+    return str(tray_state or "").strip().lower() == "empty" or bool((attrs or {}).get("empty", False))
+
+
 def _classify_unbound_reason(tray_meta, tag_uid, candidate_ids, ineligible_new_count, tray_empty=False, tray_state_str="", raw_tag_uid=None):
     """
     Classify why a slot is UNBOUND. Returns (reason, detail) for logging and transcripts.
-    tray_empty: True if tray state is empty; tray_state_str used for Empty/unknown/unavailable.
+    tray_empty: tray_is_empty() of the slot; tray_state_str used for unknown/unavailable.
     raw_tag_uid: raw tray attribute (to distinguish all-zero from blank when canonicalizer returns "").
     """
-    if tray_empty or (str(tray_state_str or "").strip().lower() == "empty"):
+    if tray_empty:
         return (UNBOUND_TRAY_EMPTY, "tray_empty")
     if str(tray_state_str or "").strip().lower() in ("unknown", "unavailable", ""):
         return (UNBOUND_TRAY_UNAVAILABLE, "tray_unavailable")
@@ -1596,7 +1607,7 @@ class AmsRfidReconcile(FilamentIQBase):
             resolved_spool_id = 0
 
             tray_state_str = str(tray.get("state", "")).strip().lower() if isinstance(tray, dict) else ""
-            tray_empty = tray_state_str == "empty" or bool(attrs.get("empty", False))
+            tray_empty = tray_is_empty(tray_state_str, attrs)
 
             t = {
                 "slot": slot,
@@ -3242,7 +3253,8 @@ class AmsRfidReconcile(FilamentIQBase):
                 continue
             ot_tray = self.get_state(ot_entity, attribute="all") or {}
             ot_state = str(ot_tray.get("state", "") if isinstance(ot_tray, dict) else ot_tray or "").strip().lower()
-            if ot_state == "empty":
+            ot_attrs = ot_tray.get("attributes", {}) if isinstance(ot_tray, dict) else {}
+            if tray_is_empty(ot_state, ot_attrs):
                 continue
             other_helper = self._safe_int(self._get_helper_state(f"input_text.ams_slot_{other_slot}_spool_id"), 0)
             if other_helper == spool_id:
@@ -3653,7 +3665,7 @@ class AmsRfidReconcile(FilamentIQBase):
                 ot_tray = self.get_state(ot_entity, attribute="all") or {}
                 ot_state = str(ot_tray.get("state", "") if isinstance(ot_tray, dict) else ot_tray or "").strip().lower()
                 ot_attrs = ot_tray.get("attributes", {}) if isinstance(ot_tray, dict) else {}
-                ot_empty = ot_state == "empty" or bool(ot_attrs.get("empty", False))
+                ot_empty = tray_is_empty(ot_state, ot_attrs)
                 if not ot_empty:
                     other_spool_id = self._safe_int(
                         self._get_helper_state(f"input_text.ams_slot_{other_slot}_spool_id"), 0
@@ -4549,8 +4561,8 @@ class AmsRfidReconcile(FilamentIQBase):
         return s
 
     def _is_tray_empty(self, tray_state, attrs):
-        """Return True if tray state indicates empty (no filament). Physical slots 1–4 only."""
-        return str(tray_state or "").strip().lower() == "empty"
+        """True if the slot holds no spool (tray_is_empty). Physical slots 1–4 only."""
+        return tray_is_empty(tray_state, attrs)
 
     def _normalize_tray_hex(self, raw):
         """Normalize tray/expected color hex to lowercase 6-char hex for comparison. Returns '' if invalid."""

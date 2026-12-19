@@ -1,0 +1,4 @@
+### Fixed
+- A spool put in a slot with no filament type set is no longer taken for an empty slot (IN-1864). A P1S sends no per-tray state, so ha-bambulab reads such a tray as `empty: true`, state "Empty". Reconcile then cleared a bind on it at once (NONRFID_EMPTY_TRAY_CLEAR), the bind's tray set skipped it (`reason=tray_empty`), and its unbound reason said the tray was empty.
+- One rule now decides it (`tray_is_empty`). When the tray sensor has the `exists` attribute (home-assistant-config's ha-bambulab patch, from the AMS `tray_exist_bits` mask), `exists` decides: true means a spool is in the slot, false means it is empty. Without `exists` (an unpatched ha-bambulab, or not reported yet), it is state "Empty" or `empty: true`, as before.
+- The rule covers the main pass, the bind's tray set, the unbound reason and RFID tier 2's other-slot check.
