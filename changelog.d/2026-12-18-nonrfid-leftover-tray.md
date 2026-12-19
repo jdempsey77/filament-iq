@@ -1,0 +1,6 @@
+### Fixed
+- A non-RFID slot no longer binds the spool that just left it (IN-1848). The printer keeps a non-RFID tray's last set filament through a swap, so after the tray went empty or the slot was unbound, the tray still showed the old spool's type, id and colour, and reconcile bound that spool again, even from the Shelf, and enrolled it. Live 12-18, slot 4: unenrolled spool 152 out and red 130 in, then `NONRFID_UNENROLLED_MATCH 152` at 17:58, and `NONRFID_AUTO_MATCH 152` 4 s after an unbind at 18:00.
+- The slot now remembers its stored tray signature when its spool leaves (tray empty or unbind). While the tray reads exactly that signature, an unbound slot gets nothing auto-matched or enrolled: NEEDS_MANUAL_BIND, unbound reason `NONRFID_LEFTOVER_TRAY`. A bound slot (a manual bind made before the tray set lands) keeps its bind: no swap check, no re-match, no lot_nr enrol from the leftover tray (`NONRFID_LEFTOVER_TRAY_KEEP_BOUND`). A tray that changes (a bind sets it, IN-1826) matches as before. The remembered value is the tray's, not the spool's lot_nr, so an unenrolled spool is covered.
+
+### Changed
+- An unbind of a non-RFID slot now sticks while the tray is unchanged: reconcile no longer binds the same spool back on its own. Bind again to put it back.
