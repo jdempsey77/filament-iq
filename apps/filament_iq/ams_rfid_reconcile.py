@@ -1089,10 +1089,43 @@ class AmsRfidReconcile(FilamentIQBase):
         """IN-1848: slot -> the tray signature the slot had when its last non-RFID spool left (tray emptied or
         unbound). A non-RFID tray keeps the last set filament through a swap, so while it still shows exactly this,
         it says nothing about what is loaded. Keyed on the tray, not the spool: an unenrolled spool has no lot_nr
-        (the live 17:58 case). In memory: a restart forgets it (the next empty or unbind sets it again)."""
+        (the live 17:58 case). IN-1851: kept in <data dir>/leftover_tray.json, so an AppDaemon restart keeps it."""
         if not hasattr(self, "_leftover_tray_sigs"):
-            self._leftover_tray_sigs = {}
+            self._leftover_tray_sigs = self._load_leftover()
         return self._leftover_tray_sigs
+
+    def _leftover_file(self) -> str:
+        return os.path.join(self.fiq_data_dir(), "leftover_tray.json")
+
+    def _load_leftover(self) -> dict:
+        """The saved map; {} when there is none or it isn't {"<slot>": "<signature>"} (logged). Never raises."""
+        path = self._leftover_file()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            self.log(f"NONRFID_LEFTOVER_FILE_UNREADABLE path={path} error={type(exc).__name__}", level="WARNING")
+            return {}
+        ok = isinstance(data, dict) and all(isinstance(k, str) and k.isdigit() and isinstance(v, str)
+                                            for k, v in data.items())
+        if not ok:
+            self.log(f"NONRFID_LEFTOVER_FILE_UNREADABLE path={path} error=shape", level="WARNING")
+            return {}
+        return {int(k): v for k, v in data.items()}
+
+    def _save_leftover(self):
+        """Write the map atomically (temp file + rename). A failed write is logged: memory still holds it."""
+        path = self._leftover_file()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({str(k): v for k, v in self._leftover_sigs().items()}, fh)
+            os.replace(tmp, path)
+        except OSError as exc:
+            self.log(f"NONRFID_LEFTOVER_FILE_WRITE_FAILED path={path} error={exc}", level="WARNING")
 
     def _remember_leftover(self, slot, stored_tray_sig):
         """The slot's stored tray signature as its last spool leaves ("PENDING:<n>:<epoch>:<sig>" -> <sig>)."""
@@ -1101,6 +1134,7 @@ class AmsRfidReconcile(FilamentIQBase):
             parts = sig.split(":", 3)
             sig = parts[3] if len(parts) == 4 else ""
         self._leftover_sigs()[slot] = sig
+        self._save_leftover()
 
     def _tray_is_leftover(self, slot, tray_sig) -> bool:
         """True while the tray signature is exactly the one remembered. A tray that changed ends it."""
@@ -1110,6 +1144,7 @@ class AmsRfidReconcile(FilamentIQBase):
         if tray_sig == left:
             return True
         self._leftover_sigs().pop(slot, None)
+        self._save_leftover()
         return False
 
     def _nonrfid_needs_bind(self, slot, unbound_reason, why, t, tray_meta, status_only, validation_mode):
@@ -1377,9 +1412,9 @@ class AmsRfidReconcile(FilamentIQBase):
         return self._bind_answer("bind", request_id, "ok", slot, spool_id, 0, "", done)
 
     def _on_unbind_request(self, event_name, data, kwargs):
-        """Unbind a slot's spool: helpers to 0 and the spool to Shelf. lot_nr is left alone. If the spool is still
-        in the tray, the next reconcile reads the tray and may bind it again: unbind an empty tray, or archive the
-        spool right after (an archived spool is never a candidate)."""
+        """Unbind a slot's spool: helpers to 0 and the spool to Shelf. lot_nr is left alone. The slot remembers its
+        tray signature (IN-1848): while the tray still reads it, reconcile binds nothing there (an RFID tray reads
+        its tag as always). Bind again to put a spool back."""
         payload = data or {}
         request_id, slot, expected, why = self._bind_common("unbind", payload)
         if not why and expected <= 0:

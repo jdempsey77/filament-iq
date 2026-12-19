@@ -130,3 +130,15 @@ class SpoolmanRecorder:
 @pytest.fixture
 def spoolman_recorder():
     return SpoolmanRecorder()
+
+
+
+@pytest.fixture(autouse=True)
+def _fiq_data_dir_in_tmp(tmp_path, monkeypatch):
+    """Every app's default data dir is this test's temp dir (IN-1851): no test writes /addon_configs/..., and each
+    test starts with no saved state."""
+    try:
+        from filament_iq.base import FilamentIQBase
+    except ImportError:
+        return
+    monkeypatch.setattr(FilamentIQBase, "FIQ_DEFAULT_DATA_DIR", str(tmp_path / "fiq-data"))
