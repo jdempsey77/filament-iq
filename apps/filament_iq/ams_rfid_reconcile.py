@@ -3253,7 +3253,8 @@ class AmsRfidReconcile(FilamentIQBase):
                 continue
             ot_tray = self.get_state(ot_entity, attribute="all") or {}
             ot_state = str(ot_tray.get("state", "") if isinstance(ot_tray, dict) else ot_tray or "").strip().lower()
-            if ot_state == "empty":
+            ot_attrs = ot_tray.get("attributes", {}) if isinstance(ot_tray, dict) else {}
+            if tray_is_empty(ot_state, ot_attrs):
                 continue
             other_helper = self._safe_int(self._get_helper_state(f"input_text.ams_slot_{other_slot}_spool_id"), 0)
             if other_helper == spool_id:

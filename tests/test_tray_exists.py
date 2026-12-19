@@ -105,3 +105,18 @@ def test_an_unbound_loaded_untyped_tray_asks_for_a_bind_not_empty():
     assert lt._helper(r, "spool_id") == "0"
     assert lt._helper(r, "unbound_reason") != UNBOUND_TRAY_EMPTY
     assert statuses and STATUS_UNBOUND_NO_TAG not in statuses and lt._helper(r, "status") != STATUS_UNBOUND_NO_TAG
+
+
+@pytest.mark.parametrize("attrs,active", [(dict(UNTYPED, exists=True), True), (dict(UNTYPED, exists=False), False),
+                                          (dict(UNTYPED), False)],
+                         ids=["loaded_untyped", "ams_says_empty", "no_exists"])
+def test_a_spool_bound_in_a_loaded_untyped_slot_is_active_there(attrs, active):
+    """The previous-occupant move, the matcher and the unenrolled list skip a spool bound in another loaded slot."""
+    import test_ams_rfid_reconcile as h
+    sm = {f"input_text.ams_slot_{s}_spool_id": "0" for s in range(1, 7)}
+    ent = h._tray_entity(3)
+    for k in (ent, f"{ent}::all"):
+        sm[k] = {"attributes": dict(attrs), "state": "Empty"}
+    sm["input_text.ams_slot_3_spool_id"] = "128"
+    r = h.TestableReconcile(h.FakeSpoolman([], []), sm, args=h._DEFAULT_ARGS)
+    assert r._is_spool_active_in_other_slot(128, 1) is active
