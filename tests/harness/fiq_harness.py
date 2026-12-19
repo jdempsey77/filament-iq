@@ -705,109 +705,139 @@ class Harness:
             fh.write("\n".join(lines) + "\n")
         os.utime(path, (self.clock.now, self.clock.now))
 
+    # IN-1875: one handler per timeline event (_EVENT_HANDLERS below the methods); _event only dispatches.
     def _event(self, ev):
         kind = ev["event"]
-        ha = self.ha
-        st = f"sensor.{PREFIX}_print_status"
-        if kind == "print_start":
-            self.current_print = ev.get("label", ev["task"])     # writes are tagged with it
-            for s in ev.get("slots", []):      # spools loaded/changed between prints
-                self._load_slot(s)
-            if ev.get("threemf") is not None:
-                self._write_3mf(ev["task"], ev["threemf"])
-            ha.set(f"sensor.{PREFIX}_task_name", ev["task"])
-            ha.set(f"sensor.{PREFIX}_gcode_file_downloaded", f"1-{ev['task']}.gcode")
-            total = sum(float(f["used_g"]) for f in ev.get("threemf") or [])
-            ha.set(f"sensor.{PREFIX}_print_weight", str(ev.get("print_weight_g", round(total, 2))))
-            ha.set(f"sensor.{PREFIX}_print_progress", "0")
-            ha.set(st, "prepare")
-            ha.set(st, "running")
-            self._set_active(ev.get("active_slot"))
-        elif kind == "active_slot":
-            self._set_active(ev["slot"])
-        elif kind == "rfid":
-            ha.set(tray_entity(int(ev["slot"])), attributes={"remain": int(ev["remain"])})
-        elif kind == "progress":
-            ha.set(f"sensor.{PREFIX}_print_progress", str(ev["pct"]))
-        elif kind == "runout":
-            # The AMS reports the tray empty and drops its RFID data (scenario may keep the tag: keep_tag=true),
-            # then feeds the continuation tray, if any.
-            slot = int(ev["slot"])
-            attrs = {"empty": True, "remain": 0}
-            if not ev.get("keep_tag", False):
-                attrs.update({"tag_uid": NO_TAG, "tray_uuid": NO_UUID, "tray_weight": 0})
-            if not ev.get("keep_filament_info", False):
-                attrs.update({"color": "#00000000", "type": "", "name": ""})
-            ha.set(tray_entity(slot), "Empty", attrs)
-            if ev.get("to") is not None:
-                self._set_active(None)
-                self._set_active(int(ev["to"]))
-        elif kind == "offline":
-            ha.set(st, "unavailable")
-            ha.set(f"sensor.{PREFIX}_active_tray", "unavailable", {"ams_index": None, "tray_index": None})
-        elif kind == "online":
-            ha.set(st, ev.get("status", "running"))
-            if ev.get("active_slot") is not None:
-                self._set_active(ev["active_slot"])
-        elif kind in ("pause", "resume", "idle"):
-            ha.set(st, {"pause": "pause", "resume": "running", "idle": "idle"}[kind])
-        elif kind == "end":
-            ha.set(st, ev["status"])
-            self._set_active(None)
-        elif kind == "restart":
-            # IN-1804: AppDaemon restarts. `down_s` seconds pass with no app running (timers due then are lost),
-            # then every app is built again from its args and initialize() runs (rehydrate from data_dir + helpers).
-            self._stop_apps()
-            self.ha.advance_to(self.clock.now + float(ev.get("down_s", 30)))
-            self.restarts += 1
-            self.ha.cache_lost = False      # IN-1871: a fresh AppDaemon loads HA's states again (live 12-19 14:50)
-            self._start_apps()
-        elif kind == "ha_restart":
-            # IN-1871: HA core restarts. AppDaemon loses the connection, reconnects, and restarts every app
-            # ("Processing restart for plugin namespace 'default'"). `set` = helper values HA comes back with.
-            # cache_lost: AppDaemon's get_states timed out while HA was starting, so its state cache stays empty
-            # (live 12-19 14:06-14:50) until AppDaemon itself restarts.
-            self._stop_apps()
-            for ent, val in (ev.get("set") or {}).items():
-                ha.set(ent, val)
-            self.ha.advance_to(self.clock.now + float(ev.get("down_s", 60)))
-            self.ha.cache_lost = bool(ev.get("cache_lost", False))
-            self.restarts += 1
-            self._start_apps()
-            ha.fire_event("homeassistant_started")
-        elif kind == "load":
-            # IN-1871: a non-RFID spool is pushed into the slot. The printer can't see which spool it is: the tray
-            # reads loaded with the filament last set on it (IN-1848), unless `shows` gives what it reads instead.
-            slot = int(ev["slot"])
-            shown = dict(ev.get("shows") or self.printer.last_set.get(slot) or {})
-            attrs = {"empty": False, "active": False, "tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1,
-                     "tray_weight": 0, "remain_enabled": True, "type": "", "color": "#00000000", "name": "",
-                     "filament_id": ""}
-            attrs.update(shown)
-            ha.set(tray_entity(slot), attrs.get("name") or "Unknown", attrs, replace_attributes=True)
-        elif kind in ("bind", "unbind"):
-            # IN-1871: what print-ops' slot bind / unbind fires (ui/slot_bind.py): HA event, answer on the result
-            # sensor. expected_spool_id defaults to the slot's current helper (what the page showed).
-            slot = int(ev["slot"])
-            self._requests += 1
-            payload = {"request_id": ev.get("request_id", f"harness{self._requests}"), "slot": slot,
-                       "expected_spool_id": int(ev.get("expected_spool_id", self.ha._spool_id(slot)))}
-            if kind == "bind":
-                payload["spool_id"] = int(ev["spool_id"])
-                if "sync_color_hex" in ev:
-                    payload["sync_color_hex"] = ev["sync_color_hex"]
-            ha.fire_event(getattr(_reconcile_mod, "SLOT_BIND_EVENT", "FILAMENT_IQ_BIND_REQUEST") if kind == "bind"
-                          else getattr(_reconcile_mod, "SLOT_UNBIND_EVENT", "FILAMENT_IQ_UNBIND_REQUEST"), **payload)
-        elif kind == "tray":
-            # IN-1804: set any tray attributes directly (remain, tag_uid, tray_uuid, empty, ...); `state` too.
-            attrs = dict(ev.get("attributes") or {})
-            ha.set(tray_entity(int(ev["slot"])), ev.get("state"), attrs)
-        elif kind == "remove":
-            # IN-1804: the spool is pulled out of the slot. The tray reads Empty with zero tag/uuid and no filament
-            # info (what a bare {"id": n} tray report resolves to in ha-bambulab); the active tray is not touched.
-            ha.set(tray_entity(int(ev["slot"])), "Empty", self._empty_tray_attrs(), replace_attributes=True)
-        else:
+        handler = self._EVENT_HANDLERS.get(kind)
+        if handler is None:
             raise ValueError(f"unknown event {kind!r}")
+        handler(self, ev)
+
+    @property
+    def _status_entity(self):
+        return f"sensor.{PREFIX}_print_status"
+
+    def _ev_print_start(self, ev):
+        ha = self.ha
+        self.current_print = ev.get("label", ev["task"])     # writes are tagged with it
+        for s in ev.get("slots", []):      # spools loaded/changed between prints
+            self._load_slot(s)
+        if ev.get("threemf") is not None:
+            self._write_3mf(ev["task"], ev["threemf"])
+        ha.set(f"sensor.{PREFIX}_task_name", ev["task"])
+        ha.set(f"sensor.{PREFIX}_gcode_file_downloaded", f"1-{ev['task']}.gcode")
+        total = sum(float(f["used_g"]) for f in ev.get("threemf") or [])
+        ha.set(f"sensor.{PREFIX}_print_weight", str(ev.get("print_weight_g", round(total, 2))))
+        ha.set(f"sensor.{PREFIX}_print_progress", "0")
+        ha.set(self._status_entity, "prepare")
+        ha.set(self._status_entity, "running")
+        self._set_active(ev.get("active_slot"))
+
+    def _ev_active_slot(self, ev):
+        self._set_active(ev["slot"])
+
+    def _ev_rfid(self, ev):
+        self.ha.set(tray_entity(int(ev["slot"])), attributes={"remain": int(ev["remain"])})
+
+    def _ev_progress(self, ev):
+        self.ha.set(f"sensor.{PREFIX}_print_progress", str(ev["pct"]))
+
+    def _ev_runout(self, ev):
+        # The AMS reports the tray empty and drops its RFID data (scenario may keep the tag: keep_tag=true),
+        # then feeds the continuation tray, if any.
+        slot = int(ev["slot"])
+        attrs = {"empty": True, "remain": 0}
+        if not ev.get("keep_tag", False):
+            attrs.update({"tag_uid": NO_TAG, "tray_uuid": NO_UUID, "tray_weight": 0})
+        if not ev.get("keep_filament_info", False):
+            attrs.update({"color": "#00000000", "type": "", "name": ""})
+        self.ha.set(tray_entity(slot), "Empty", attrs)
+        if ev.get("to") is not None:
+            self._set_active(None)
+            self._set_active(int(ev["to"]))
+
+    def _ev_offline(self, ev):
+        self.ha.set(self._status_entity, "unavailable")
+        self.ha.set(f"sensor.{PREFIX}_active_tray", "unavailable", {"ams_index": None, "tray_index": None})
+
+    def _ev_online(self, ev):
+        self.ha.set(self._status_entity, ev.get("status", "running"))
+        if ev.get("active_slot") is not None:
+            self._set_active(ev["active_slot"])
+
+    def _ev_print_state(self, ev):      # pause / resume / idle
+        self.ha.set(self._status_entity, {"pause": "pause", "resume": "running", "idle": "idle"}[ev["event"]])
+
+    def _ev_end(self, ev):
+        self.ha.set(self._status_entity, ev["status"])
+        self._set_active(None)
+
+    def _ev_restart(self, ev):
+        # IN-1804: AppDaemon restarts. `down_s` seconds pass with no app running (timers due then are lost),
+        # then every app is built again from its args and initialize() runs (rehydrate from data_dir + helpers).
+        self._stop_apps()
+        self.ha.advance_to(self.clock.now + float(ev.get("down_s", 30)))
+        self.restarts += 1
+        self.ha.cache_lost = False      # IN-1871: a fresh AppDaemon loads HA's states again (live 12-19 14:50)
+        self._start_apps()
+
+    def _ev_ha_restart(self, ev):
+        # IN-1871: HA core restarts. AppDaemon loses the connection, reconnects, and restarts every app
+        # ("Processing restart for plugin namespace 'default'"). `set` = helper values HA comes back with.
+        # cache_lost: AppDaemon's get_states timed out while HA was starting, so its state cache stays empty
+        # (live 12-19 14:06-14:50) until AppDaemon itself restarts.
+        self._stop_apps()
+        for ent, val in (ev.get("set") or {}).items():
+            self.ha.set(ent, val)
+        self.ha.advance_to(self.clock.now + float(ev.get("down_s", 60)))
+        self.ha.cache_lost = bool(ev.get("cache_lost", False))
+        self.restarts += 1
+        self._start_apps()
+        self.ha.fire_event("homeassistant_started")
+
+    def _ev_load(self, ev):
+        # IN-1871: a non-RFID spool is pushed into the slot. The printer can't see which spool it is: the tray
+        # reads loaded with the filament last set on it (IN-1848), unless `shows` gives what it reads instead.
+        slot = int(ev["slot"])
+        shown = dict(ev.get("shows") or self.printer.last_set.get(slot) or {})
+        attrs = {"empty": False, "active": False, "tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1,
+                 "tray_weight": 0, "remain_enabled": True, "type": "", "color": "#00000000", "name": "",
+                 "filament_id": ""}
+        attrs.update(shown)
+        self.ha.set(tray_entity(slot), attrs.get("name") or "Unknown", attrs, replace_attributes=True)
+
+    def _ev_bind_request(self, ev):     # bind / unbind
+        # IN-1871: what print-ops' slot bind / unbind fires (ui/slot_bind.py): HA event, answer on the result
+        # sensor. expected_spool_id defaults to the slot's current helper (what the page showed).
+        kind = ev["event"]
+        slot = int(ev["slot"])
+        self._requests += 1
+        payload = {"request_id": ev.get("request_id", f"harness{self._requests}"), "slot": slot,
+                   "expected_spool_id": int(ev.get("expected_spool_id", self.ha._spool_id(slot)))}
+        if kind == "bind":
+            payload["spool_id"] = int(ev["spool_id"])
+            if "sync_color_hex" in ev:
+                payload["sync_color_hex"] = ev["sync_color_hex"]
+        self.ha.fire_event(getattr(_reconcile_mod, "SLOT_BIND_EVENT", "FILAMENT_IQ_BIND_REQUEST") if kind == "bind"
+                           else getattr(_reconcile_mod, "SLOT_UNBIND_EVENT", "FILAMENT_IQ_UNBIND_REQUEST"), **payload)
+
+    def _ev_tray(self, ev):
+        # IN-1804: set any tray attributes directly (remain, tag_uid, tray_uuid, empty, ...); `state` too.
+        attrs = dict(ev.get("attributes") or {})
+        self.ha.set(tray_entity(int(ev["slot"])), ev.get("state"), attrs)
+
+    def _ev_remove(self, ev):
+        # IN-1804: the spool is pulled out of the slot. The tray reads Empty with zero tag/uuid and no filament
+        # info (what a bare {"id": n} tray report resolves to in ha-bambulab); the active tray is not touched.
+        self.ha.set(tray_entity(int(ev["slot"])), "Empty", self._empty_tray_attrs(), replace_attributes=True)
+
+    _EVENT_HANDLERS = {
+        "print_start": _ev_print_start, "active_slot": _ev_active_slot, "rfid": _ev_rfid, "progress": _ev_progress,
+        "runout": _ev_runout, "offline": _ev_offline, "online": _ev_online, "pause": _ev_print_state,
+        "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
+        "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
+        "tray": _ev_tray, "remove": _ev_remove,
+    }
 
     def patch_edges(self, monkeypatch):
         """Point Spoolman (urllib) and the usage app's clock at the fakes."""
@@ -935,10 +965,10 @@ def describe_write(w):
     return "PATCH " + ", ".join(f"{k}: {before.get(k)!r} -> {v!r}" for k, v in (w.get("body") or {}).items())
 
 
-def check(scenario, res):
-    """Compare a result to the scenario's `expect` block. Returns a list of human-readable mismatches."""
-    exp = scenario["expect"]
-    tol = float(exp.get("tolerance_g", 1.0))
+# IN-1875: one function per expectation key. Each takes (exp, res, tol) and returns its mismatch lines; check()
+# runs them in this order (the order the mismatches were always listed in).
+
+def _check_charged(exp, res, tol):
     bad = []
     for sid, want in (exp.get("charged") or {}).items():
         got = res["charged"].get(int(sid), 0.0)
@@ -948,16 +978,31 @@ def check(scenario, res):
         for sid, got in res["charged"].items():
             if str(sid) not in exp["charged"] and abs(got) > tol:
                 bad.append(f"spool {sid}: charged {got:.2f} g, expected nothing")
+    return bad
+
+
+def _check_per_print(exp, res, tol):
+    bad = []
     for label, want_map in (exp.get("per_print") or {}).items():
         got_map = res["per_print"].get(label, {})
         for sid, want in want_map.items():
             got = got_map.get(int(sid), 0.0)
             if abs(got - float(want)) > tol:
                 bad.append(f"print {label} spool {sid}: charged {got:.2f} g, expected {float(want):.2f} g (±{tol:g})")
+    return bad
+
+
+def _check_remaining(exp, res, tol):
+    bad = []
     for sid, want in (exp.get("remaining_g") or {}).items():
         got = res["spools"][int(sid)]["remaining_g"]
         if abs(got - float(want)) > tol:
             bad.append(f"spool {sid}: remaining {got:.2f} g after, expected {float(want):.2f} g (±{tol:g})")
+    return bad
+
+
+def _check_emptied(exp, res, tol):
+    bad = []
     for sid in exp.get("emptied", []):
         s = res["spools"][int(sid)]
         if s["remaining_g"] > tol or s["location"] != "Empty":
@@ -967,18 +1012,38 @@ def check(scenario, res):
         s = res["spools"][int(sid)]
         if s["location"] == "Empty" or s["archived"]:
             bad.append(f"spool {sid}: marked Empty/archived but it did not run out")
+    return bad
+
+
+def _check_methods(exp, res, tol):
+    bad = []
     for sid, want in (exp.get("methods") or {}).items():
         got = res["methods"].get(int(sid), [])
         if want not in got:
             bad.append(f"spool {sid}: method {got or 'none'}, expected {want}")
+    return bad
+
+
+def _check_location(exp, res, tol):
+    bad = []
     for sid, want in (exp.get("location") or {}).items():
         got = res["spools"][int(sid)]["location"]
         if got != want:
             bad.append(f"spool {sid}: location {got!r} after, expected {want!r}")
+    return bad
+
+
+def _check_no_write(exp, res, tol):
+    bad = []
     for sid, kinds in (exp.get("no_write") or {}).items():
         for w in forbidden_writes(res["writes"], int(sid), kinds):
             bad.append(f"spool {sid}: forbidden write at t={w['t']:.0f} (print {w['print']}, app {w.get('app') or '?'}):"
                        f" {describe_write(w)}")
+    return bad
+
+
+def _check_ledger(exp, res, tol):
+    bad = []
     for sid, want in (exp.get("owed") or {}).items():
         got = res.get("owed", {}).get(int(sid), 0.0)
         if abs(got - float(want)) > tol:
@@ -987,29 +1052,49 @@ def check(scenario, res):
         got, want = res.get("disagree", []), sorted(int(x) for x in exp["disagree"])
         if got != want:
             bad.append(f"open Disagree records {got}, expected {want}")
-    # IN-1871 world expectations ------------------------------------------------------------------------------
-    for slot, want in (exp.get("helpers") or {}).items():          # {"4": {"spool_id": "130", "status": "OK"}}
+    return bad
+
+
+def _check_helpers(exp, res, tol):          # IN-1871: {"4": {"spool_id": "130", "status": "OK"}}
+    bad = []
+    for slot, want in (exp.get("helpers") or {}).items():
         got = res["helpers"].get(int(slot), {})
         for k, v in want.items():
             if str(got.get(k)) != str(v):
                 bad.append(f"slot {slot}: helper {k} = {got.get(k)!r} after, expected {v!r}")
-    for slot, want in (exp.get("tray") or {}).items():             # {"4": {"color": "#D02020FF"}}
+    return bad
+
+
+def _check_tray(exp, res, tol):             # IN-1871: {"4": {"color": "#D02020FF"}}
+    bad = []
+    for slot, want in (exp.get("tray") or {}).items():
         got = res["trays"].get(int(slot), {})
         for k, v in want.items():
             if str(got.get(k, "")).upper() != str(v).upper():
                 bad.append(f"slot {slot}: tray {k} = {got.get(k)!r} after, expected {v!r}")
-    if exp.get("bind_results") is not None:                        # [{"action": "bind", "outcome": "ok"}, ...]
-        got = res["bind_results"]
-        want = exp["bind_results"]
-        if len(got) != len(want):
-            bad.append(f"{len(got)} bind/unbind answer(s), expected {len(want)}: "
-                       + "; ".join(f"{r.get('action')} {r.get('outcome')} ({r.get('why')})" for r in got))
-        for i, (g, w) in enumerate(zip(got, want)):
-            for k, v in w.items():
-                if str(g.get(k)) != str(v):
-                    bad.append(f"answer {i + 1} ({g.get('action')}): {k} = {g.get(k)!r}, expected {v!r}"
-                               + (f" (why: {g.get('why')})" if g.get("why") else ""))
-    for pat in exp.get("logs_absent", []):                         # regexes no app log line may match
+    return bad
+
+
+def _check_bind_results(exp, res, tol):     # IN-1871: [{"action": "bind", "outcome": "ok"}, ...]
+    bad = []
+    if exp.get("bind_results") is None:
+        return bad
+    got = res["bind_results"]
+    want = exp["bind_results"]
+    if len(got) != len(want):
+        bad.append(f"{len(got)} bind/unbind answer(s), expected {len(want)}: "
+                   + "; ".join(f"{r.get('action')} {r.get('outcome')} ({r.get('why')})" for r in got))
+    for i, (g, w) in enumerate(zip(got, want)):
+        for k, v in w.items():
+            if str(g.get(k)) != str(v):
+                bad.append(f"answer {i + 1} ({g.get('action')}): {k} = {g.get(k)!r}, expected {v!r}"
+                           + (f" (why: {g.get('why')})" if g.get("why") else ""))
+    return bad
+
+
+def _check_logs(exp, res, tol):             # IN-1871: regexes over every app log line
+    bad = []
+    for pat in exp.get("logs_absent", []):
         hits = [f"t={t:.0f} {n}: {m}" for t, n, _, m in res["logs"] if re.search(pat, m)]
         if hits:
             bad.append(f"log line matching {pat!r} (must not happen): {hits[0]}" + (f" (+{len(hits) - 1})"
@@ -1017,11 +1102,21 @@ def check(scenario, res):
     for pat in exp.get("logs_present", []):
         if not any(re.search(pat, m) for _, _, _, m in res["logs"]):
             bad.append(f"no log line matching {pat!r}")
+    return bad
+
+
+def _check_reconciler_status(exp, res, tol):
+    bad = []
     if exp.get("reconciler_status_not") is not None:
         st = str(res.get("reconciler_status") or "")
         for word in exp["reconciler_status_not"]:
             if word.lower() in st.lower():
                 bad.append(f"reconciler status {st!r} after, must not read {word!r}")
+    return bad
+
+
+def _check_alerts(exp, res, tol):
+    bad = []
     allowed = [a.lower() for a in exp.get("alerts", [])]
     optional = [a.lower() for a in exp.get("alerts_allowed", [])]    # may be sent, not required
     for a in res["alerts"]:
@@ -1030,4 +1125,19 @@ def check(scenario, res):
     for want in allowed:
         if not any(want in (a["title"] + " " + a["message"]).lower() for a in res["alerts"]):
             bad.append(f"expected an alert matching {want!r}, none sent")
+    return bad
+
+
+CHECKS = (_check_charged, _check_per_print, _check_remaining, _check_emptied, _check_methods, _check_location,
+          _check_no_write, _check_ledger, _check_helpers, _check_tray, _check_bind_results, _check_logs,
+          _check_reconciler_status, _check_alerts)
+
+
+def check(scenario, res):
+    """Compare a result to the scenario's `expect` block. Returns a list of human-readable mismatches."""
+    exp = scenario["expect"]
+    tol = float(exp.get("tolerance_g", 1.0))
+    bad = []
+    for fn in CHECKS:
+        bad += fn(exp, res, tol)
     return bad
