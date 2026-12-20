@@ -67,5 +67,7 @@
    "appdaemon": 1
   }
  },
- "addon_restart_heals": false
+ "addon_restart_heals": false,
+ "print_ops": true,
+ "ops_bot": true
 }

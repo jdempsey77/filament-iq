@@ -60,10 +60,6 @@
   },
   "alerts": []
  },
- "xfail": {
-  "reason": "full chain: print-ops reads the tray's filament id from tray_info_idx (HA has filament_id), so its refusal never fires (IN-1877); Filament IQ then accepts the bind, binds spool 77 and writes the tray's tag into its lot_nr (IN-1892)",
-  "in": "IN-1877"
- },
  "reconcile": true,
  "ops_bot": true
 }
