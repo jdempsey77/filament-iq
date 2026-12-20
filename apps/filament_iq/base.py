@@ -11,6 +11,7 @@ active_tray sensor uses ams_index 0 for first AMS, 128/129/130 for HT.
 
 import json
 import os
+import time
 
 import hassapi as hass
 
@@ -199,7 +200,10 @@ class FilamentIQBase(hass.Hass):
         return os.path.join(self.fiq_data_dir(), self.FIQ_HA_STATE_MARK)
 
     def _fiq_now_ts(self) -> float:
-        return self.datetime().timestamp()
+        """Epoch seconds for the self-heal marker and its restart-to-push gap (IN-1890). Not AppDaemon's naive local
+        datetime(), whose timestamp jumps an hour at a DST change: a push 5 minutes after the restart, or an hour
+        late."""
+        return time.time()
 
     def _fiq_heal_mark_read(self) -> dict:
         """The marker of a self-heal not yet cleared by the state loading, or {}."""

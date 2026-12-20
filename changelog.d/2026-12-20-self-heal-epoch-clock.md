@@ -1,0 +1,1 @@
+- The AppDaemon self-heal (IN-1873) times its restart-to-push gap in epoch seconds, not AppDaemon's naive local time. A DST change can no longer push 5 minutes after the restart (clocks forward) or an hour late (clocks back). Fixes IN-1890.
