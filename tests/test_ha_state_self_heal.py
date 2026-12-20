@@ -7,9 +7,24 @@ integration is down instead) and that only the healer acts."""
 import datetime as dt
 import json
 import os
+import types
 
+import pytest
+
+import filament_iq.base as base_mod
 from filament_iq.ams_rfid_reconcile import AmsRfidReconcile
 from filament_iq.base import FilamentIQBase
+
+# IN-1890: the healer's clock is time.time() (epoch seconds), so a DST change can't move the push. One shared clock for
+# every _App in a test: `now` sets it, base's time.time() reads it, and the naive local datetime() follows it unless a
+# test shifts it (dst_shift) the way a clock change does.
+_CLOCK = {"now": 1_000_000.0, "dst_shift": 0.0}
+
+
+@pytest.fixture(autouse=True)
+def _epoch_clock(monkeypatch):
+    _CLOCK.update(now=1_000_000.0, dst_shift=0.0)
+    monkeypatch.setattr(base_mod, "time", types.SimpleNamespace(time=lambda: _CLOCK["now"]), raising=False)
 
 
 class _App(FilamentIQBase):
@@ -19,14 +34,22 @@ class _App(FilamentIQBase):
         self.args = {"data_dir": data_dir, "notify_service": "mobile_app_YOUR_DEVICE",
                      "printer_serial": "YOUR_PRINTER_SERIAL"}
         self.calls, self.logs, self.notes = [], [], []
-        self.now = now
+        _CLOCK["now"] = now
         self.cache = set()          # AppDaemon's state cache: empty unless a test loads it
 
     def entity_exists(self, entity_id, *a, **k):
         return entity_id in self.cache
 
+    @property
+    def now(self):
+        return _CLOCK["now"]
+
+    @now.setter
+    def now(self, value):
+        _CLOCK["now"] = value
+
     def datetime(self, *a, **k):
-        return dt.datetime.fromtimestamp(self.now)
+        return dt.datetime.fromtimestamp(self.now + _CLOCK["dst_shift"])
 
     def call_service(self, service, **kw):
         self.calls.append((service, kw))
@@ -123,3 +146,19 @@ def test_the_slug_comes_from_the_args(tmp_path):
     app.args["appdaemon_addon_slug"] = "local_appdaemon"
     app._fiq_ha_state_heal("sensor.x", 600)
     assert _restarts(app) == [("hassio/addon_restart", {"addon": "local_appdaemon"})]
+
+
+@pytest.mark.parametrize("shift", [3600.0, -3600.0])
+def test_a_clock_change_does_not_move_the_push(tmp_path, shift):
+    """IN-1890 (gate follow-up on #195): the marker and the gap are epoch seconds. Clocks forward 1 h right after the
+    restart must not push 5 minutes in; clocks back 1 h must not delay the push past FIQ_HA_STATE_PUSH_AFTER_S."""
+    app = _App(str(tmp_path))
+    app._fiq_ha_state_heal("sensor.x", 600)
+    assert len(_restarts(app)) == 1
+    _CLOCK["dst_shift"] = shift
+    app.now += 300
+    app._fiq_ha_state_heal("sensor.x", 900)
+    assert app.notes == []                      # 5 real minutes: too soon, whatever the wall clock says
+    app.now += app.FIQ_HA_STATE_PUSH_AFTER_S - 300
+    app._fiq_ha_state_heal("sensor.x", 1200)
+    assert len(app.notes) == 1                  # exactly FIQ_HA_STATE_PUSH_AFTER_S of real time: the push
