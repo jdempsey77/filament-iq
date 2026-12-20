@@ -1,0 +1,22 @@
+{
+ "id": "21b_bot_bind_rfid_wrong_filament_id",
+ "title": "Bot bind of a spool onto an RFID tray of a different Bambu filament",
+ "notes": "Found by the harness (IN-1871 slice 2), not reported live. Slot 2 holds a Bambu PLA Basic Black spool (RFID; the tray's filament id is GFA00). Jerry asks the bot to bind spool 77, Bambu PLA Matte Black (Spoolman external_id GFA01): same type, same colour, different product. print-ops' bot bind has a check for exactly this (bot_bind._id_mismatch: the tray's filament id vs the spool's external_id). But it reads the tray attribute tray_info_idx (printer.TRAY_ATTRS), and HA's Bambu tray sensor has no such attribute: it is filament_id (ha-bambulab definitions.py, tray attributes). So the check never fires live, and print-ops sends the bind. Reconcile is off here so print-ops' own answer is what is tested (scenario 21 covers reconcile's own auto-enroll): the buggy bind fires the event and times out waiting. Correct: refused before anything is sent, naming both filament ids.",
+ "print_ops": true,
+ "spools": [
+  {"spool_id": 77, "material": "PLA", "color": "000000", "filament_db_id": 177, "name": "Bambu PLA Matte Black", "external_id": "GFA01", "spoolman_remaining_g": 1000, "location": "Shelf", "lot_nr": ""}
+ ],
+ "timeline": [
+  {"t": 0, "event": "tray", "slot": 2, "state": "Bambu PLA Basic", "attributes": {"empty": false, "exists": true, "tag_uid": "A1B2C3D4E5F60708", "tray_uuid": "0123456789ABCDEF0123456789ABCDEF", "filament_id": "GFA00", "type": "PLA", "color": "#000000FF", "name": "Bambu PLA Basic", "remain": 100, "tray_weight": 1000}},
+  {"t": 120, "event": "bot_bind", "slot": 2, "spool_id": 77}
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [{"state": "refused", "why_has": "GFA00"}],
+  "logs_absent": [],
+  "location": {"77": "Shelf"},
+  "no_write": {"77": ["any"]},
+  "alerts": []
+ },
+ "xfail": {"reason": "print-ops reads the tray's filament id from tray_info_idx, which HA's tray sensor doesn't have (it is filament_id), so the mismatch refusal never fires", "in": "IN-1877"}
+}

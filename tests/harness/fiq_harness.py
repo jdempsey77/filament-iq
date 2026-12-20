@@ -508,6 +508,8 @@ class Harness:
         self.printer = FakePrinter(self.ha, scenario.get("printer_set_delay_s", 3.0))
         self.ha.printer = self.printer
         self._requests = 0
+        self.world = None           # IN-1871 slice 2: PrintOpsWorld when the scenario sets "print_ops"
+        self.bot_replies = []       # what print-ops' bot bind answered, in order
         self.cache_dir = os.path.join(self.tmp, "ha-bambulab", "prints", "cache")
         os.makedirs(self.cache_dir, exist_ok=True)
         self.data_dir = os.path.join(self.tmp, "data")
@@ -533,7 +535,7 @@ class Harness:
             ha.set(f"input_text.ams_slot_{slot}_spool_id", "0")
             ha.set(f"input_boolean.ams_slot_{slot}_ran_out", "off")
             ha.set(tray_entity(slot), "Empty", self._empty_tray_attrs())
-        if self.reconcile_on:
+        if self.reconcile_on or self.sc.get("print_ops"):   # print-ops reads them too (IN-1871)
             # the helpers ha-config/packages/filament_iq.yaml declares for reconcile (missing ones make it skip writes)
             ha.set("input_boolean.filament_iq_print_active", "off")
             ha.set("input_boolean.filament_iq_nonrfid_enabled", "on")
@@ -559,6 +561,8 @@ class Harness:
         filament = {"id": int(s.get("filament_db_id", 1000 + zlib.crc32(f"{material}|{color}".encode()) % 1000)),
                     "name": s.get("name", f"Fake {material} {color}"), "material": material,
                     "color_hex": color, "vendor": {"name": "Fake"}}
+        if s.get("external_id"):        # IN-1871: Spoolman's filament external_id (live: the Bambu id, GFA00)
+            filament["external_id"] = s["external_id"]
         self.spoolman.add(int(s["spool_id"]), float(s.get("spoolman_remaining_g", 800)),
                           float(s.get("initial_g", 1000)), filament, s.get("lot_nr", ""), s.get("location", "Shelf"))
 
@@ -831,12 +835,21 @@ class Harness:
         # info (what a bare {"id": n} tray report resolves to in ha-bambulab); the active tray is not touched.
         self.ha.set(tray_entity(int(ev["slot"])), "Empty", self._empty_tray_attrs(), replace_attributes=True)
 
+    def _ev_bot_bind(self, ev):
+        # IN-1871 slice 2: ops-bot asks print-ops to bind (POST /api/bot/slots/N/bind {spool_id}); print-ops runs its
+        # checks, fires the event, and waits on the harness clock for Filament IQ's answer. Needs "print_ops": true.
+        if self.world is None:
+            raise ValueError("bot_bind needs \"print_ops\": true in the scenario")
+        reply = self.world.bot_bind(int(ev["slot"]), int(ev["spool_id"]))
+        reply["t"] = self.clock.now - EPOCH
+        self.bot_replies.append(reply)
+
     _EVENT_HANDLERS = {
         "print_start": _ev_print_start, "active_slot": _ev_active_slot, "rfid": _ev_rfid, "progress": _ev_progress,
         "runout": _ev_runout, "offline": _ev_offline, "online": _ev_online, "pause": _ev_print_state,
         "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
         "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
-        "tray": _ev_tray, "remove": _ev_remove,
+        "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind,
     }
 
     def patch_edges(self, monkeypatch):
@@ -855,6 +868,10 @@ class Harness:
     def run(self, monkeypatch):
         self.patch_edges(monkeypatch)
         self._seed_entities()
+        if self.sc.get("print_ops"):       # IN-1871 slice 2: the real print-ops in the same world
+            import printops_world
+            self.ha.set(f"binary_sensor.{PREFIX}_online", "on")
+            self.world = printops_world.PrintOpsWorld(self, monkeypatch, self.tmp)
         self._start_apps()
         # runout tracker startup_init, app settle; with reconcile, also its startup pass (60 s delay + debounce)
         self.ha.advance_to(self.clock.now + (90 if self.reconcile_on else 20))
@@ -906,7 +923,8 @@ class Harness:
                 "alerts": list(self.ha.alerts), "writes": list(self.spoolman.writes),
                 "owed": owed, "disagree": sorted(int(k) for k in ledger),
                 "helpers": helpers, "trays": trays, "bind_results": bind_results, "reconciler_status": status,
-                "set_filament": list(self.printer.set_calls), "logs": self.all_logs()}
+                "set_filament": list(self.printer.set_calls), "logs": self.all_logs(),
+                "bot_replies": list(self.bot_replies)}
 
     def all_logs(self):
         """(t, app name, level, message) for every app instance, including those stopped by a restart, in t order."""
@@ -1128,9 +1146,27 @@ def _check_alerts(exp, res, tol):
     return bad
 
 
+def _check_bot_replies(exp, res, tol):      # IN-1871 slice 2: [{"state": "refused", "why_has": "filament id"}]
+    bad = []
+    if exp.get("bot_replies") is None:
+        return bad
+    got, want = res.get("bot_replies", []), exp["bot_replies"]
+    if len(got) != len(want):
+        bad.append(f"{len(got)} bot repl(ies), expected {len(want)}: "
+                   + "; ".join(f"{r.get('state')} ({r.get('why')})" for r in got))
+    for i, (g, w) in enumerate(zip(got, want)):
+        for k, v in w.items():
+            if k == "why_has":
+                if str(v).lower() not in str(g.get("why") or "").lower():
+                    bad.append(f"bot reply {i + 1}: why {g.get('why')!r} does not say {v!r}")
+            elif str(g.get(k)) != str(v):
+                bad.append(f"bot reply {i + 1}: {k} = {g.get(k)!r}, expected {v!r} (why: {g.get('why')!r})")
+    return bad
+
+
 CHECKS = (_check_charged, _check_per_print, _check_remaining, _check_emptied, _check_methods, _check_location,
           _check_no_write, _check_ledger, _check_helpers, _check_tray, _check_bind_results, _check_logs,
-          _check_reconciler_status, _check_alerts)
+          _check_reconciler_status, _check_bot_replies, _check_alerts)
 
 
 def check(scenario, res):
