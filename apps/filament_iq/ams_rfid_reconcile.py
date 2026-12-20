@@ -1354,6 +1354,20 @@ class AmsRfidReconcile(FilamentIQBase):
                                                 "showed: reload and try again")
         return request_id, slot, expected, ""
 
+    @staticmethod
+    def _bambu_filament_mismatch(tray_fid, spool):
+        """IN-1892: '' unless an RFID tray's filament id and the spool's Spoolman external_id are both specific Bambu
+        filament ids (GFA00; a generic ...99 names no product) and differ; then 'GFA00, spool external_id GFA01'.
+        The same rule as IN-1876's auto-enroll guard (_unenrolled_candidates_for_tray)."""
+        filament = spool.get("filament") if isinstance(spool.get("filament"), dict) else {}
+        tray = str(tray_fid or "").strip().upper()
+        mine = str(filament.get("external_id") or "").strip().upper()
+        if not (_BAMBU_FILAMENT_ID.fullmatch(tray) and _BAMBU_FILAMENT_ID.fullmatch(mine)):
+            return ""
+        if is_generic_filament_id(tray) or is_generic_filament_id(mine) or tray == mine:
+            return ""
+        return f"{tray}, spool external_id {mine}"
+
     def _on_bind_request(self, event_name, data, kwargs):
         """Bind spool_id to an EMPTY slot (decision 3: no one-step replace), with the side effects of HA's
         script.ams_slot_assign_and_update: helpers spool_id + expected_spool_id, the spool's location, an RFID
@@ -1390,6 +1404,13 @@ class AmsRfidReconcile(FilamentIQBase):
         if rfid and _RFID_LOT_RE.match(lot) and lot.upper() != tray_uuid:
             return self._bind_answer("bind", request_id, "refused", slot, spool_id, 0,
                                      f"spool {spool_id} is enrolled to another RFID tag, not slot {slot}'s")
+        if rfid:
+            why = self._bambu_filament_mismatch(str(attrs.get("filament_id") or ""), spool)
+            if why:
+                self.log(f"SLOT_BIND_FILAMENT_MISMATCH slot={slot} spool_id={spool_id}: {why}", level="WARNING")
+                return self._bind_answer("bind", request_id, "refused", slot, spool_id, 0,
+                                         f"slot {slot}'s RFID tag is {why}: spool {spool_id} is a different "
+                                         "filament, bind the spool the tag belongs to")
         done = []
         self._suppress_helper_change_until[slot] = datetime.datetime.utcnow() + datetime.timedelta(seconds=10)
         if rfid:
