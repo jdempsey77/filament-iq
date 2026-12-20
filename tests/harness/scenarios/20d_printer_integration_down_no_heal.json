@@ -1,0 +1,78 @@
+{
+ "id": "20d_printer_integration_down_no_heal",
+ "title": "The printer's integration is down after an HA restart, AppDaemon's cache is fine: no AppDaemon restart, no push",
+ "notes": "Gate follow-up on #195 (IN-1873). After an HA restart the Bambu integration doesn't come back for 40 min: the print_status sensor is missing, but AppDaemon's cache loaded (Filament IQ's own helpers are there). Restarting AppDaemon can't help and the 'AppDaemon has no state' push would be wrong, so reconcile only waits, logs HA_STATE_SELF_HEAL_SKIPPED once, and starts when the integration is back.",
+ "reconcile": true,
+ "settle_s": 0,
+ "slots": [
+  {
+   "slot": 1,
+   "spool_id": 10,
+   "rfid": true,
+   "material": "PLA",
+   "color": "FF0000",
+   "filament_id": "GFA00",
+   "filament_db_id": 101,
+   "remain": 80
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "printer_integration",
+   "up": false
+  },
+  {
+   "t": 0,
+   "event": "ha_restart",
+   "down_s": 60,
+   "set": {
+    "input_text.filament_iq_reconciler_status": "initializing"
+   }
+  },
+  {
+   "t": 2400,
+   "event": "printer_integration",
+   "up": true
+  },
+  {
+   "t": 2500,
+   "event": "tray",
+   "slot": 1,
+   "attributes": {
+    "remain": 79
+   }
+  },
+  {
+   "t": 3000,
+   "event": "idle"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "no_write": {
+   "10": [
+    "any"
+   ]
+  },
+  "alerts": [],
+  "service_counts": {
+   "hassio/addon_restart": 0
+  },
+  "push_counts": {
+   "appdaemon": 0
+  },
+  "logs_present": [
+   "HA_STATE_SELF_HEAL_SKIPPED",
+   "HA_STATE_READY"
+  ],
+  "logs_absent": [
+   "HA_STATE_SELF_HEAL ",
+   "HA_STATE_SELF_HEAL_DID_NOT_WORK"
+  ],
+  "reconciler_status_not": [
+   "initializing",
+   "AppDaemon state missing"
+  ]
+ }
+}

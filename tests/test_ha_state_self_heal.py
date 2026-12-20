@@ -1,7 +1,8 @@
 """IN-1873: AppDaemon's state cache never loaded after an HA restart. The healer app (reconcile) restarts the AppDaemon
 add-on once after FIQ_HA_STATE_HEAL_AFTER_S of waiting, pushes once if the state is still missing
 FIQ_HA_STATE_PUSH_AFTER_S later, and never loops. The harness scenarios 20 / 20c run the whole story; these tests pin the
-marker rules (window, clear on ready, a broken marker file) and that only the healer acts."""
+marker rules (no expiry, clear on ready, a broken marker file), that a loaded cache is never healed (the printer's
+integration is down instead) and that only the healer acts."""
 
 import datetime as dt
 import json
@@ -19,6 +20,10 @@ class _App(FilamentIQBase):
                      "printer_serial": "YOUR_PRINTER_SERIAL"}
         self.calls, self.logs, self.notes = [], [], []
         self.now = now
+        self.cache = set()          # AppDaemon's state cache: empty unless a test loads it
+
+    def entity_exists(self, entity_id, *a, **k):
+        return entity_id in self.cache
 
     def datetime(self, *a, **k):
         return dt.datetime.fromtimestamp(self.now)
@@ -83,12 +88,26 @@ def test_ready_clears_the_marker(tmp_path):
     assert any("HA_STATE_SELF_HEAL_WORKED" in m for m in app.logs)
 
 
-def test_an_old_marker_is_ignored(tmp_path):
+def test_an_old_marker_still_blocks(tmp_path):
+    """Once per broken cache, never in a loop: only the state loading clears the marker, not time (gate, #195)."""
     app = _App(str(tmp_path))
     with open(os.path.join(str(tmp_path), app.FIQ_HA_STATE_MARK), "w") as fh:
-        json.dump({"healed_at": app.now - app.FIQ_HA_STATE_HEAL_WINDOW_S - 1, "pushed": True}, fh)
+        json.dump({"healed_at": app.now - 7 * 3600, "pushed": True}, fh)
     app._fiq_ha_state_heal("sensor.x", 600)
-    assert len(_restarts(app)) == 1
+    assert _restarts(app) == [] and app.notes == []
+
+
+def test_a_loaded_cache_is_not_healed(tmp_path):
+    """The printer entity is missing but the cache holds Filament IQ's own helper: the printer's integration is down,
+    not AppDaemon. No restart, no push, one log line (gate, #195)."""
+    app = _App(str(tmp_path))
+    app.cache = {app.FIQ_STATUS_ENTITY}
+    for waited in (600, 630, 2400):
+        app.now += 30
+        app._fiq_ha_state_heal("sensor.x", waited)
+    assert app.calls == [] and app.notes == []
+    assert sum("HA_STATE_SELF_HEAL_SKIPPED" in m for m in app.logs) == 1
+    assert not os.path.exists(os.path.join(str(tmp_path), app.FIQ_HA_STATE_MARK))
 
 
 def test_a_broken_marker_file_counts_as_none(tmp_path):

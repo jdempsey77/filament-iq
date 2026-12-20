@@ -819,6 +819,17 @@ class Harness:
         self._start_apps()
         self.ha.fire_event("homeassistant_started")
 
+    def _ev_printer_integration(self, ev):
+        # The printer's HA integration goes away (up: false) or comes back (up: true) while AppDaemon's cache is
+        # fine: the print_status sensor disappears from HA, Filament IQ's own helpers stay (gate follow-up, #195).
+        ent = self._status_entity
+        if ev.get("up", False):
+            if getattr(self, "_gone_status", None) is not None:
+                self.ha.entities[ent] = self._gone_status
+                self._gone_status = None
+        else:
+            self._gone_status = self.ha.entities.pop(ent, None)
+
     def _ev_load(self, ev):
         # IN-1871: a non-RFID spool is pushed into the slot. The printer can't see which spool it is: the tray
         # reads loaded with the filament last set on it (IN-1848), unless `shows` gives what it reads instead.
@@ -898,6 +909,7 @@ class Harness:
         "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
         "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
         "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "bot_unbind": _ev_bot_unbind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
+        "printer_integration": _ev_printer_integration,
     }
 
     def patch_edges(self, monkeypatch):

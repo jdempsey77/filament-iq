@@ -1,7 +1,7 @@
 {
  "id": "20c_ha_restart_self_heal_fails",
- "title": "HA core restart, the AppDaemon self-heal doesn't help: exactly one push, no restart loop (control for 20)",
- "notes": "Control for 20 (IN-1873). Same lost state cache, but the AppDaemon restart doesn't bring the states back (addon_restart_heals: false). Reconcile restarts AppDaemon once (~10 min in). 10 min after that, the state is still missing, so Jerry gets exactly one push saying to restart the AppDaemon add-on, and reconciler_status says so. No second restart and no second push, however long it stays broken (the marker in the data dir survives the restart).",
+ "title": "HA core restart, the AppDaemon self-heal doesn't help: exactly one push, no restart loop, even 7 h on (control for 20)",
+ "notes": "Control for 20 (IN-1873). Same lost state cache, but the AppDaemon restart doesn't bring the states back (addon_restart_heals: false). Reconcile restarts AppDaemon once (~10 min in). 10 min after that, the state is still missing, so Jerry gets exactly one push saying to restart the AppDaemon add-on, and reconciler_status says so. No second restart and no second push, however long it stays broken (the marker in the data dir survives the restart). The timeline runs 7 h, past the 6 h the first version let the marker live, so a restart loop would show as a second restart and push (gate follow-up, #195).",
  "reconcile": true,
  "settle_s": 0,
  "slots": [
@@ -35,7 +35,7 @@
    }
   },
   {
-   "t": 5400,
+   "t": 25200,
    "event": "idle"
   }
  ],

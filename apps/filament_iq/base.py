@@ -131,12 +131,12 @@ class FilamentIQBase(hass.Hass):
     # IN-1873: the cache only reloads when AppDaemon restarts. One app per AppDaemon (FIQ_HA_STATE_HEALER, set by
     # AmsRfidReconcile) restarts the AppDaemon add-on once after FIQ_HA_STATE_HEAL_AFTER_S of waiting, and pushes
     # Jerry only if the state is still missing FIQ_HA_STATE_PUSH_AFTER_S after that. A marker file in the data dir
-    # (it survives the restart) allows one self-heal and one push; it is cleared when the state loads and ignored
-    # after FIQ_HA_STATE_HEAL_WINDOW_S, so the restart never loops.
+    # (it survives the restart) allows one self-heal and one push; only the state loading clears it (no expiry), so
+    # however long the cache stays broken the restart never loops. A cache that holds FIQ_STATUS_ENTITY (Filament
+    # IQ's own helper) did load: the printer's integration is down instead, and a restart can't help (gate, #195).
     FIQ_HA_STATE_HEALER = False
     FIQ_HA_STATE_HEAL_AFTER_S = 600
     FIQ_HA_STATE_PUSH_AFTER_S = 600
-    FIQ_HA_STATE_HEAL_WINDOW_S = 6 * 3600
     FIQ_APPDAEMON_ADDON_SLUG = "a0d7b954_appdaemon"
     FIQ_HA_STATE_MARK = "ha_state_self_heal.json"
     FIQ_STATUS_ENTITY = "input_text.filament_iq_reconciler_status"
@@ -166,6 +166,7 @@ class FilamentIQBase(hass.Hass):
         if attempts:
             self.log(f"HA_STATE_READY after {attempts} attempt(s) — initialising", level="INFO")
         self._fiq_ha_state_attempts = 0
+        self._fiq_heal_skip_logged = False
         if self.FIQ_HA_STATE_HEALER:
             mark = self._fiq_heal_mark_read()
             if mark:
@@ -201,7 +202,7 @@ class FilamentIQBase(hass.Hass):
         return self.datetime().timestamp()
 
     def _fiq_heal_mark_read(self) -> dict:
-        """The marker of a self-heal still in its window, or {}."""
+        """The marker of a self-heal not yet cleared by the state loading, or {}."""
         try:
             with open(self._fiq_heal_mark_path()) as fh:
                 mark = json.load(fh)
@@ -209,8 +210,6 @@ class FilamentIQBase(hass.Hass):
             return {}
         healed_at = mark.get("healed_at") if isinstance(mark, dict) else None
         if not isinstance(healed_at, (int, float)):
-            return {}
-        if self._fiq_now_ts() - healed_at > self.FIQ_HA_STATE_HEAL_WINDOW_S:
             return {}
         return mark
 
@@ -238,10 +237,25 @@ class FilamentIQBase(hass.Hass):
         except Exception as exc:
             self.log(f"HA_STATE_SELF_HEAL_STATUS_FAILED {exc}", level="WARNING")
 
+    def _fiq_cache_loaded(self) -> bool:
+        """True when AppDaemon's cache holds Filament IQ's own helper, so it did load. A check that raises counts as
+        not loaded, as in _fiq_ha_state_ready."""
+        try:
+            return bool(self.entity_exists(self.FIQ_STATUS_ENTITY))
+        except Exception:
+            return False
+
     def _fiq_ha_state_heal(self, entity, waited_s: float) -> None:
         """After FIQ_HA_STATE_HEAL_AFTER_S of waiting: restart the AppDaemon add-on once; if the state is still
         missing FIQ_HA_STATE_PUSH_AFTER_S after that, one push to Jerry. Runs mid-print too: the apps are blind."""
         if waited_s < self.FIQ_HA_STATE_HEAL_AFTER_S:
+            return
+        if self._fiq_cache_loaded():
+            if not getattr(self, "_fiq_heal_skip_logged", False):
+                self._fiq_heal_skip_logged = True
+                self.log(f"HA_STATE_SELF_HEAL_SKIPPED {entity} not found for ~{int(waited_s)}s, but AppDaemon's cache "
+                         f"has {self.FIQ_STATUS_ENTITY}: the printer's integration is down, not AppDaemon; "
+                         f"waiting without a restart", level="WARNING")
             return
         now = self._fiq_now_ts()
         mark = self._fiq_heal_mark_read()
