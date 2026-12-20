@@ -128,6 +128,18 @@ class FilamentIQBase(hass.Hass):
     # timed out while HA was still starting). An app that reads printer state waits for it instead of wiring blind.
     FIQ_HA_STATE_RETRY_S = 30
     FIQ_HA_STATE_LOG_EVERY = 10  # attempts between log lines while still waiting (5 min at 30 s)
+    # IN-1873: the cache only reloads when AppDaemon restarts. One app per AppDaemon (FIQ_HA_STATE_HEALER, set by
+    # AmsRfidReconcile) restarts the AppDaemon add-on once after FIQ_HA_STATE_HEAL_AFTER_S of waiting, and pushes
+    # Jerry only if the state is still missing FIQ_HA_STATE_PUSH_AFTER_S after that. A marker file in the data dir
+    # (it survives the restart) allows one self-heal and one push; it is cleared when the state loads and ignored
+    # after FIQ_HA_STATE_HEAL_WINDOW_S, so the restart never loops.
+    FIQ_HA_STATE_HEALER = False
+    FIQ_HA_STATE_HEAL_AFTER_S = 600
+    FIQ_HA_STATE_PUSH_AFTER_S = 600
+    FIQ_HA_STATE_HEAL_WINDOW_S = 6 * 3600
+    FIQ_APPDAEMON_ADDON_SLUG = "a0d7b954_appdaemon"
+    FIQ_HA_STATE_MARK = "ha_state_self_heal.json"
+    FIQ_STATUS_ENTITY = "input_text.filament_iq_reconciler_status"
 
     def _fiq_ha_state_entity(self):
         """The entity whose presence shows HA's state is loaded, or None for an app that reads no printer state."""
@@ -154,6 +166,12 @@ class FilamentIQBase(hass.Hass):
         if attempts:
             self.log(f"HA_STATE_READY after {attempts} attempt(s) — initialising", level="INFO")
         self._fiq_ha_state_attempts = 0
+        if self.FIQ_HA_STATE_HEALER:
+            mark = self._fiq_heal_mark_read()
+            if mark:
+                self.log(f"HA_STATE_SELF_HEAL_WORKED state loaded after the AppDaemon restart "
+                         f"(pushed={bool(mark.get('pushed'))})", level="WARNING")
+            self._fiq_heal_mark_clear()
 
     def _fiq_wait_for_ha_state(self, entity, why="not found") -> None:
         attempts = getattr(self, "_fiq_ha_state_attempts", 0) + 1
@@ -168,7 +186,88 @@ class FilamentIQBase(hass.Hass):
                 f"cache did not load (get_states timed out): restart the AppDaemon add-on",
                 level="ERROR",
             )
+        if self.FIQ_HA_STATE_HEALER:
+            try:
+                self._fiq_ha_state_heal(entity, (attempts - 1) * retry_s)
+            except Exception as exc:  # the heal must never stop the retry
+                self.log(f"HA_STATE_SELF_HEAL_FAILED {type(exc).__name__}: {exc}", level="WARNING")
         self.run_in(self._fiq_retry_initialize, retry_s)
+
+    # IN-1873 self-heal ---------------------------------------------------------------------------------
+    def _fiq_heal_mark_path(self) -> str:
+        return os.path.join(self.fiq_data_dir(), self.FIQ_HA_STATE_MARK)
+
+    def _fiq_now_ts(self) -> float:
+        return self.datetime().timestamp()
+
+    def _fiq_heal_mark_read(self) -> dict:
+        """The marker of a self-heal still in its window, or {}."""
+        try:
+            with open(self._fiq_heal_mark_path()) as fh:
+                mark = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        healed_at = mark.get("healed_at") if isinstance(mark, dict) else None
+        if not isinstance(healed_at, (int, float)):
+            return {}
+        if self._fiq_now_ts() - healed_at > self.FIQ_HA_STATE_HEAL_WINDOW_S:
+            return {}
+        return mark
+
+    def _fiq_heal_mark_write(self, mark: dict) -> None:
+        path = self._fiq_heal_mark_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(mark, fh)
+        os.replace(tmp, path)
+
+    def _fiq_heal_mark_clear(self) -> None:
+        try:
+            os.remove(self._fiq_heal_mark_path())
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self.log(f"HA_STATE_SELF_HEAL_MARK_CLEAR_FAILED {exc}", level="WARNING")
+
+    def _fiq_heal_status(self, text: str) -> None:
+        """reconciler_status through a service call: services still work while the state cache is empty."""
+        try:
+            self.call_service("input_text/set_value", entity_id=self.FIQ_STATUS_ENTITY,
+                              value=f"{text} · {self.datetime().strftime('%H:%M')}")
+        except Exception as exc:
+            self.log(f"HA_STATE_SELF_HEAL_STATUS_FAILED {exc}", level="WARNING")
+
+    def _fiq_ha_state_heal(self, entity, waited_s: float) -> None:
+        """After FIQ_HA_STATE_HEAL_AFTER_S of waiting: restart the AppDaemon add-on once; if the state is still
+        missing FIQ_HA_STATE_PUSH_AFTER_S after that, one push to Jerry. Runs mid-print too: the apps are blind."""
+        if waited_s < self.FIQ_HA_STATE_HEAL_AFTER_S:
+            return
+        now = self._fiq_now_ts()
+        mark = self._fiq_heal_mark_read()
+        slug = str(self.args.get("appdaemon_addon_slug", self.FIQ_APPDAEMON_ADDON_SLUG) or "").strip()
+        if not mark:
+            self._fiq_heal_mark_write({"healed_at": now, "pushed": False})
+            self._fiq_heal_status("AppDaemon state missing · restarting AppDaemon")
+            self.log(f"HA_STATE_SELF_HEAL {entity} not found for ~{int(waited_s)}s: AppDaemon's state cache did not "
+                     f"load; restarting the AppDaemon add-on ({slug}) once", level="ERROR")
+            self.call_service("hassio/addon_restart", addon=slug)
+            return
+        if mark.get("pushed") or now - mark["healed_at"] < self.FIQ_HA_STATE_PUSH_AFTER_S:
+            return
+        mark["pushed"] = True
+        self._fiq_heal_mark_write(mark)
+        self._fiq_heal_status("AppDaemon state missing · restart the AppDaemon add-on")
+        self.log(f"HA_STATE_SELF_HEAL_DID_NOT_WORK {entity} still not found after the AppDaemon restart: "
+                 f"pushing once", level="ERROR")
+        self.fiq_notify(
+            "Filament IQ: AppDaemon has no Home Assistant state",
+            "Filament IQ can't see the printer: AppDaemon's copy of Home Assistant's state didn't load after a "
+            "restart, and an automatic AppDaemon restart didn't fix it. Restart the AppDaemon add-on "
+            "(Settings > Add-ons > AppDaemon > Restart). Slots and usage aren't tracked until then.",
+            notification_id="filament_iq_appdaemon_state", push=True,
+            push_service=str(self.args.get("notify_service", "") or "").strip() or None,
+            tag="filament_iq_appdaemon_state")
 
     def _fiq_retry_initialize(self, kwargs) -> None:
         self.initialize()

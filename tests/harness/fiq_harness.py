@@ -51,6 +51,7 @@ AMS_UNITS = [                    # as in the live apps.yaml: AMS 2 Pro 1-4, thre
     {"type": "ams_ht", "ams_index": 130, "slots": [7]},
     {"type": "external", "slots": [8]},
 ]
+ADDON_RESTART_S = 20      # IN-1873: how long the AppDaemon add-on takes to come back after hassio/addon_restart
 SLOT_TO_AMS_TRAY = {1: (0, 0), 2: (0, 1), 3: (0, 2), 4: (0, 3), 5: (128, 0), 6: (129, 0), 7: (130, 0), 8: (255, 0)}
 # Spoolman location of a spool reconcile has bound to the slot (build_slot_mappings' canonical names)
 SLOT_LOCATION = {1: "AMS1_Slot1", 2: "AMS1_Slot2", 3: "AMS1_Slot3", 4: "AMS1_Slot4", 5: "AMS128_Slot1",
@@ -207,6 +208,7 @@ class FakeHA:
         self.clock = clock
         self.spoolman = spoolman
         self.entities = {}        # entity_id -> {"state", "attributes", "last_changed"}
+        self.on_addon_restart = None   # IN-1873: set by Harness; hassio/addon_restart calls it
         self.listeners = []       # (app, callback, entity, attribute, kwargs)
         self.timers = []          # [due, seq, app, callback, kwargs]
         self._seq = 0
@@ -331,6 +333,8 @@ class FakeHA:
             self.set(kw["entity_id"], "off")
         elif service == "bambu_lab/set_filament" and self.printer is not None:
             self.printer.set_filament(**kw)
+        elif service == "hassio/addon_restart" and self.on_addon_restart is not None:
+            self.on_addon_restart(kw.get("addon"))      # IN-1873: the harness restarts AppDaemon
         elif service in ALERT_SERVICES or service.startswith("notify/"):
             if kw.get("title") in SUMMARY_TITLES:
                 self.summaries.append({"title": kw.get("title"), "message": kw.get("message", "")})
@@ -507,10 +511,12 @@ class Harness:
         self.ha = FakeHA(self.clock, self.spoolman)
         self.printer = FakePrinter(self.ha, scenario.get("printer_set_delay_s", 3.0))
         self.ha.printer = self.printer
+        self.ha.on_addon_restart = self._addon_restart
         self._requests = 0
         self.world = None           # IN-1871 slice 2: PrintOpsWorld when the scenario sets "print_ops"
         self.bot_replies = []       # what print-ops' bot bind answered, in order
         self.print_cards = []       # print-ops' print card at each print_card event, in order
+        self.addon_restarts = []    # IN-1873: hassio/addon_restart calls, in order
         self.cache_dir = os.path.join(self.tmp, "ha-bambulab", "prints", "cache")
         os.makedirs(self.cache_dir, exist_ok=True)
         self.data_dir = os.path.join(self.tmp, "data")
@@ -786,6 +792,19 @@ class Harness:
         self.ha.cache_lost = False      # IN-1871: a fresh AppDaemon loads HA's states again (live 12-19 14:50)
         self._start_apps()
 
+    def _addon_restart(self, addon):
+        # IN-1873: an app called hassio/addon_restart for the AppDaemon add-on. ADDON_RESTART_S later AppDaemon is
+        # back: every app is built again. A fresh AppDaemon loads HA's states again, unless the scenario says
+        # "addon_restart_heals": false (the self-heal doesn't help, so the cache stays empty).
+        self.addon_restarts.append({"t": self.clock.now - EPOCH, "addon": addon})
+
+        def back(_kw):
+            self._stop_apps()
+            self.restarts += 1
+            self.ha.cache_lost = self.ha.cache_lost and not self.sc.get("addon_restart_heals", True)
+            self._start_apps()
+        self.ha.run_in(None, back, ADDON_RESTART_S, {})
+
     def _ev_ha_restart(self, ev):
         # IN-1871: HA core restarts. AppDaemon loses the connection, reconnects, and restarts every app
         # ("Processing restart for plugin namespace 'default'"). `set` = helper values HA comes back with.
@@ -953,6 +972,7 @@ class Harness:
                 "owed": owed, "disagree": sorted(int(k) for k in ledger),
                 "helpers": helpers, "trays": trays, "bind_results": bind_results, "reconciler_status": status,
                 "set_filament": list(self.printer.set_calls), "logs": self.all_logs(),
+                "service_calls": list(self.ha.service_calls), "addon_restarts": list(self.addon_restarts),
                 "bot_replies": list(self.bot_replies), "print_cards": list(self.print_cards)}
 
     def all_logs(self):
@@ -1225,9 +1245,26 @@ def _check_print_cards(exp, res, tol):
     return bad
 
 
+def _check_counts(exp, res, tol):
+    # IN-1873: exact counts. push_counts {"appdaemon": 1}: pushes (any alert but the bell's
+    # persistent_notification/create, which one notification also sends) whose title + message contain the text;
+    # service_counts {"hassio/addon_restart": 1}: service calls by name.
+    bad = []
+    for text, n in (exp.get("push_counts") or {}).items():
+        got = sum(1 for a in res["alerts"] if not a["service"].startswith("persistent_notification/")
+                  and text.lower() in (a["title"] + " " + a["message"]).lower())
+        if got != n:
+            bad.append(f"{got} push(es) matching {text!r}, expected {n}")
+    for svc, n in (exp.get("service_counts") or {}).items():
+        got = sum(1 for c in res.get("service_calls", []) if c["service"] == svc)
+        if got != n:
+            bad.append(f"{got} call(s) of {svc}, expected {n}")
+    return bad
+
+
 CHECKS = (_check_charged, _check_per_print, _check_remaining, _check_emptied, _check_methods, _check_location,
           _check_no_write, _check_ledger, _check_helpers, _check_tray, _check_bind_results, _check_logs,
-          _check_reconciler_status, _check_bot_replies, _check_print_cards, _check_alerts)
+          _check_reconciler_status, _check_counts, _check_bot_replies, _check_print_cards, _check_alerts)
 
 
 def check(scenario, res):
