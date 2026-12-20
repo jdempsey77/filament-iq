@@ -6,13 +6,14 @@
 #   tests/harness/prove.sh 19_nonrfid_swap_leftover_tray 23b8818 a0f0958
 #
 # The scenario's xfail block is ignored (--runxfail): the raw result at each ref is what counts. Exit 0 only when
-# the pre-fix ref fails and the fix ref passes. Each ref's apps/ is exported with `git archive` into a new
-# directory under ${TMPDIR:-/tmp}; nothing in the checkout changes. PROVE_VERBOSE=1 prints each run's mismatches.
+# the pre-fix ref fails and the fix ref passes; a skipped run is ERROR, never PASS. Each ref's apps/ is exported
+# with `git archive` into a new directory under ${TMPDIR:-/tmp}; nothing in the checkout changes. PROVE_VERBOSE=1
+# prints each run's mismatches.
 #
 # A fix in print-ops (the bot bind path, print_ops scenarios): PROVE_PRINT_OPS=<print-ops checkout> makes both refs
 # print-ops refs. Each ref's ui/ is exported and given to the harness as HARNESS_PRINT_OPS; filament-iq's apps/ are
 # this checkout's, the same for both runs.
-#   PROVE_PRINT_OPS=~/code/platform/print-ops tests/harness/prove.sh 22_bot_bind_empty_tray origin/main 11b0a18
+#   PROVE_PRINT_OPS=~/code/platform/print-ops tests/harness/prove.sh 22_bot_bind_empty_tray_reply 202b122 11b0a18
 set -u
 if [ $# -ne 3 ]; then
     echo "usage: $0 <scenario-id> <pre-fix-ref> <fix-ref>" >&2
@@ -48,7 +49,13 @@ run_at() {   # $1 = ref; prints PASS or FAIL; writes the run's output to $work/<
         "$py" -m pytest "$repo/tests/test_consumption_harness.py::test_consumption_scenario[$id]" \
         -q -p no:cacheprovider --runxfail --rootdir "$repo" > "$work/$sha.out" 2>&1
     rc=$?
-    if [ $rc -eq 0 ]; then echo "PASS"; elif [ $rc -eq 1 ]; then echo "FAIL"; else echo "ERROR"; fi
+    # PASS only when the one scenario ran and passed: a skip also exits 0 (print-ops mode with a ref that has no
+    # ui/bot_bind.py, or missing deps) and would print a false PROVEN, so it is ERROR.
+    if [ $rc -eq 0 ] && grep -Eq '(^| )1 passed' "$work/$sha.out" && ! grep -q 'skipped' "$work/$sha.out"; then
+        echo "PASS"
+    elif [ $rc -eq 0 ]; then echo "ERROR"
+    elif [ $rc -eq 1 ]; then echo "FAIL"
+    else echo "ERROR"; fi
 }
 
 mismatches() {   # the check's mismatch lines from a run's output
