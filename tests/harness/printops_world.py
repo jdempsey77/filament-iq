@@ -123,6 +123,7 @@ class PrintOpsWorld:
         mp.setenv("PRINT_OPS_BOT_KEY_FILE", key_file)
         mp.setenv("PRINT_OPS_SLOT_BIND_ENABLED", "1")
         mp.setenv("PRINT_OPS_BOT_BIND_ENABLED", "1")
+        mp.setenv("PRINT_OPS_BOT_UNBIND_ENABLED", "1")   # IN-1869 part 1 (bot unbind, runner #2334)
         mp.setattr(m.printer, "HA_URL", HA_URL)
         mp.setattr(m.spoolman, "SPOOLMAN_URL", fh.SPOOLMAN_URL)
         if hasattr(m.control, "DATA_DIR"):
