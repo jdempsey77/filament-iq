@@ -90,9 +90,5 @@
    "bind",
    "slot 4"
   ]
- },
- "xfail": {
-  "reason": "print-ops has no bot unbind and its taken refusal has no kind (IN-1869 part 1)",
-  "in": "IN-1869"
  }
 }
