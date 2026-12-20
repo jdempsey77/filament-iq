@@ -1,0 +1,75 @@
+{
+ "id": "25_bind_untyped_loaded_tray",
+ "title": "Bind onto a loaded slot with no filament type set (the tray reads \"?\") holds (seed 1, IN-1864)",
+ "notes": "Seed 1 of IN-1871 (IN-1864, live 12-19). A non-RFID spool is in slot 2 but no filament type is set on the tray, so the P1S reports it like an empty slot (state Empty, empty: true; Print Shop shows '?'). home-assistant-config's ha-bambulab patch adds exists: true (the AMS tray_exist_bits). Jerry binds spool 140. Before #185 reconcile treated the slot as empty and cleared the bind (NONRFID_EMPTY_TRAY_CLEAR). Correct: the bind holds through the next safety poll; spool 140 stays at AMS1_Slot2.",
+ "reconcile": true,
+ "settle_s": 700,
+ "spools": [
+  {
+   "spool_id": 140,
+   "material": "PLA",
+   "color": "30A040",
+   "filament_db_id": 240,
+   "name": "Fake PLA Green",
+   "spoolman_remaining_g": 700,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 2,
+   "state": "Empty",
+   "attributes": {
+    "empty": true,
+    "exists": true,
+    "type": "",
+    "color": "#00000000",
+    "name": "",
+    "remain": -1,
+    "tag_uid": "0000000000000000",
+    "tray_uuid": "00000000000000000000000000000000"
+   }
+  },
+  {
+   "t": 60,
+   "event": "bind",
+   "slot": 2,
+   "spool_id": 140
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bind_results": [
+   {
+    "action": "bind",
+    "outcome": "ok",
+    "spool_id": 140
+   }
+  ],
+  "helpers": {
+   "2": {
+    "spool_id": "140"
+   }
+  },
+  "location": {
+   "140": "AMS1_Slot2"
+  },
+  "logs_absent": [
+   "NONRFID_EMPTY_TRAY_CLEAR"
+  ],
+  "no_write": {
+   "140": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 2"
+  ]
+ }
+}
