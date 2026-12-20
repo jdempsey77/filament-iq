@@ -54,6 +54,13 @@ def test_scenario_files_are_valid():
         assert isinstance(sc.get("reconcile", False), bool), path
         for ev in sc["timeline"]:
             assert ev["event"] in _EVENTS, f"{path}: unknown event {ev['event']!r}"
+        # gate on #194: an ops-bot sentence without "ops_bot": true runs nothing and answers 'missing', which a strict
+        # xfail could hide; a bot_bind / bot_unbind / print_card needs "print_ops": true the same way
+        events = {ev["event"] for ev in sc["timeline"]}
+        if "ops_bot_say" in events:
+            assert sc.get("ops_bot") is True, f"{path}: ops_bot_say needs \"ops_bot\": true"
+        if events & {"bot_bind", "bot_unbind", "print_card", "ops_bot_say"}:
+            assert sc.get("print_ops") is True, f"{path}: a print-ops event needs \"print_ops\": true"
         for sid, kinds in (sc["expect"].get("no_write") or {}).items():
             assert kinds and set(kinds) <= set(fiq_harness.NO_WRITE_KINDS), f"{path}: no_write {sid}: {kinds}"
     # IN-1804: the IN-1800 cases, each guarding the spool it must not harm with a "should NOT write" assertion
