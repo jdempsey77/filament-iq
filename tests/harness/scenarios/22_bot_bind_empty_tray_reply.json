@@ -30,9 +30,8 @@
   },
   {
    "t": 120,
-   "event": "bot_bind",
-   "slot": 3,
-   "spool_id": 80
+   "event": "ops_bot_say",
+   "say": "bind spool 80 to slot 3"
   }
  ],
  "expect": {
@@ -52,5 +51,7 @@
    ]
   },
   "alerts": []
- }
+ },
+ "reconcile": true,
+ "ops_bot": true
 }

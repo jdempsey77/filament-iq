@@ -133,5 +133,7 @@
     "problem": null
    }
   ]
- }
+ },
+ "reconcile": true,
+ "ops_bot": true
 }

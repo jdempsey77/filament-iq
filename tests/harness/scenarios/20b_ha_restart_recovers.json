@@ -4,18 +4,56 @@
  "notes": "The control for 20. HA core restarts; AppDaemon reconnects and loads HA's states this time, restarts every app, and HA fires homeassistant_started. HA resets input_text.filament_iq_reconciler_status to its initial 'initializing' (configuration.yaml). Reconcile's startup pass runs again and writes its status; the bound RFID spool stays bound, nothing is written to Spoolman, nobody is alerted.",
  "reconcile": true,
  "slots": [
-  {"slot": 1, "spool_id": 10, "rfid": true, "material": "PLA", "color": "FF0000", "filament_id": "GFA00", "filament_db_id": 101, "remain": 80}
+  {
+   "slot": 1,
+   "spool_id": 10,
+   "rfid": true,
+   "material": "PLA",
+   "color": "FF0000",
+   "filament_id": "GFA00",
+   "filament_db_id": 101,
+   "remain": 80
+  }
  ],
  "timeline": [
-  {"t": 0, "event": "ha_restart", "down_s": 60, "set": {"input_text.filament_iq_reconciler_status": "initializing"}},
-  {"t": 700, "event": "tray", "slot": 1, "attributes": {"remain": 79}}
+  {
+   "t": 0,
+   "event": "ha_restart",
+   "down_s": 60,
+   "set": {
+    "input_text.filament_iq_reconciler_status": "initializing"
+   }
+  },
+  {
+   "t": 700,
+   "event": "tray",
+   "slot": 1,
+   "attributes": {
+    "remain": 79
+   }
+  }
  ],
  "expect": {
   "charged": {},
-  "location": {"10": "AMS1_Slot1"},
-  "helpers": {"1": {"spool_id": "10", "expected_spool_id": "10"}},
-  "no_write": {"10": ["any"]},
+  "location": {
+   "10": "AMS1_Slot1"
+  },
+  "helpers": {
+   "1": {
+    "spool_id": "10",
+    "expected_spool_id": "10"
+   }
+  },
+  "no_write": {
+   "10": [
+    "any"
+   ]
+  },
   "alerts": [],
-  "reconciler_status_not": ["initializing"]
- }
+  "reconciler_status_not": [
+   "initializing"
+  ]
+ },
+ "print_ops": true,
+ "ops_bot": true
 }
