@@ -742,3 +742,31 @@ def test_both_empty_chain_fails_closed_on_missing_or_zero_length_segment(segment
     app._do_finish("finish")
     assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=both_empty_order_unclear")
     assert _written(app) == {}
+
+
+def test_unproved_runout_split_still_catches_a_real_swap():
+    """Gate follow-up on #197: only a PROVED run-out skips swap detection. In a remaining-based split (no timing),
+    the finishing tray's tag changing mid-print is still a swap."""
+    app = _make_app(state_map={"input_text.ams_slot_3_spool_id": "65", "input_text.ams_slot_4_spool_id": "0"})
+    app._trays_used = {3, 4}
+    app._start_snapshot = {3: 839.0}
+    app._spool_id_snapshot = {3: 65, 4: 58}
+    app._start_tray_uuid = {3: "A" * 32}
+    app._job_key = "swap_in_unproved_split"
+    app.threemf_enabled = True
+    app._threemf_data = [{"index": 0, "used_g": 160.72, "color_hex": "161616", "material": "pla"}]
+    entity_4, entity_3 = app._tray_entity_by_slot.get(4), app._tray_entity_by_slot.get(3)
+    app._state_map[entity_4] = "Empty"
+    app._state_map[f"{entity_4}::tag_uid"] = "0000000000000000"
+    app._state_map[entity_3] = "loaded"
+    app._state_map[f"{entity_3}::tag_uid"] = "1122334455667788"
+    app._state_map[f"{entity_3}::tray_uuid"] = "B" * 32
+    app._state_map[f"{entity_3}::color"] = "#161616FF"
+    app._state_map[f"{entity_3}::type"] = "PLA"
+    app._spoolman_get_override = lambda path: (
+        {"remaining_weight": 100.0, "id": 58} if "58" in path else {"remaining_weight": 500.0})
+    app._use_remaining_override = {58: 0.0, 65: 0.0}
+    app._do_finish("finish")
+    assert _has_log(app, "RUNOUT_SPLIT_DETECTED")
+    assert _has_log(app, "split_method=remaining_based")
+    assert _has_log(app, "SPOOL_SWAP_DETECTED slot=3 signal=tray_uuid_mismatch")

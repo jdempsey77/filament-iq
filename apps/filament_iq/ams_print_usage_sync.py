@@ -593,6 +593,7 @@ class AmsPrintUsageSync(FilamentIQBase):
 
         Returns updated threemf_matched_slots dict (may be unchanged).
         """
+        self._runout_proved_slots = set()   # IN-1888: set below only when this print's run-out order is proved
         if len(self._trays_used) <= 1:
             return threemf_matched_slots
         if len(threemf_matched_slots) != 1:
@@ -651,6 +652,7 @@ class AmsPrintUsageSync(FilamentIQBase):
             depleted_share = round(max(time_share, spoolman_remaining), 2)
             finishing_share = round(total_3mf_g - time_share, 2)
             split_method = "runout_proved"
+            self._runout_proved_slots = {depleted_slot, finishing_slot}
         elif timed:
             depleted_share = round((depleted_seconds / total_seconds) * total_3mf_g, 2)
             finishing_share = round(total_3mf_g - depleted_share, 2)
@@ -2338,10 +2340,12 @@ class AmsPrintUsageSync(FilamentIQBase):
         # the depleted spool started at). When detected, record start_g as
         # full consumption of the depleted spool and exclude from normal path.
         swapped_slots = {}  # {slot: start_g} for slots where swap detected
-        # IN-1888: the run-out split already accounts for both trays of a run-out. The depleted tray's end reading
-        # is no gauge after it ran out (live 12-19: 60 g at start, 132 g at the finish), so it must not be
-        # re-read here as a swap.
-        split_slots = {s for s, (_, m) in threemf_matched_slots.items() if m in _RUNOUT_SPLIT_METHODS}
+        # IN-1888: a PROVED run-out split already accounts for both trays. The depleted tray's end reading is no
+        # gauge after it ran out (live 12-19: 60 g at start, 132 g at the finish), so it must not be re-read here as
+        # a swap. Other splits (time-weighted with an unclear order, remaining-based, both-Empty) keep swap
+        # detection as before (gate follow-up on #197): a real swap there is still caught.
+        split_slots = {s for s, (_, m) in threemf_matched_slots.items() if m in _RUNOUT_SPLIT_METHODS} & set(
+            getattr(self, "_runout_proved_slots", ()) or ())
         for slot in sorted(self._trays_used - split_slots):
             start_uuid = self._start_tray_uuid.get(slot, "")
             end_uuid = end_tray_uuid.get(slot, "")
