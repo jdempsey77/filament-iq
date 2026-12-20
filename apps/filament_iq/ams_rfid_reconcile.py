@@ -431,6 +431,8 @@ TRAY_HEX_VALID_PATTERN = re.compile(r"^[0-9a-f]{6}$")
 
 
 class AmsRfidReconcile(FilamentIQBase):
+    FIQ_HA_STATE_HEALER = True   # IN-1873: this app restarts AppDaemon once if its state cache never loads
+
     def initialize(self):
         self._validate_config(
             required_keys=["spoolman_url", "printer_serial"],
