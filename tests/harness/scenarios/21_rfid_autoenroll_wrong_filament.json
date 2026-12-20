@@ -4,18 +4,64 @@
  "notes": "Found by the harness (IN-1871 slice 2), not reported live. A new Bambu PLA Basic Black spool (RFID; the tag says filament id GFA00) goes into slot 2 before it is added to Spoolman. The only unenrolled black PLA in Spoolman is spool 77, Bambu PLA Matte Black (external_id GFA01). Reconcile's RFID sig fallback (_unenrolled_candidates_for_tray) matches on material and colour only; it compares the filament id only when the tray has no colour. So it auto-enrolls the tag into spool 77 (RFID_AUTO_ENROLLED, lot_nr = the tray's uuid), moves 77 to AMS1_Slot2 and binds the slot, with no alert. Every print from this tray is then charged to the Matte spool, and the Matte spool's own tag can never enroll it. Correct: an RFID tray's filament id is the product; a candidate whose external_id is a different Bambu id is not the spool, so nothing is enrolled and the slot asks for a bind.",
  "reconcile": true,
  "spools": [
-  {"spool_id": 77, "material": "PLA", "color": "000000", "filament_db_id": 177, "name": "Bambu PLA Matte Black", "external_id": "GFA01", "spoolman_remaining_g": 1000, "location": "Shelf", "lot_nr": ""}
+  {
+   "spool_id": 77,
+   "material": "PLA",
+   "color": "000000",
+   "filament_db_id": 177,
+   "name": "Bambu PLA Matte Black",
+   "external_id": "GFA01",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
  ],
  "timeline": [
-  {"t": 0, "event": "tray", "slot": 2, "state": "Bambu PLA Basic", "attributes": {"empty": false, "exists": true, "tag_uid": "A1B2C3D4E5F60708", "tray_uuid": "0123456789ABCDEF0123456789ABCDEF", "filament_id": "GFA00", "type": "PLA", "color": "#000000FF", "name": "Bambu PLA Basic", "remain": 100, "tray_weight": 1000}}
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 2,
+   "state": "Bambu PLA Basic",
+   "attributes": {
+    "empty": false,
+    "exists": true,
+    "tag_uid": "A1B2C3D4E5F60708",
+    "tray_uuid": "0123456789ABCDEF0123456789ABCDEF",
+    "filament_id": "GFA00",
+    "type": "PLA",
+    "color": "#000000FF",
+    "name": "Bambu PLA Basic",
+    "remain": 100,
+    "tray_weight": 1000
+   }
+  }
  ],
  "expect": {
   "charged": {},
-  "helpers": {"2": {"spool_id": "0"}},
-  "location": {"77": "Shelf"},
-  "no_write": {"77": ["any"]},
-  "logs_absent": ["RFID_AUTO_ENROLLED slot=2 spool_id=77"],
-  "alerts_allowed": ["rfid", "slot 2", "unbound", "needs"]
- },
- "xfail": {"reason": "RFID sig fallback auto-enrolls an unenrolled spool on material + colour, ignoring a different Bambu filament id", "in": "IN-1876"}
+  "helpers": {
+   "2": {
+    "spool_id": "0"
+   }
+  },
+  "location": {
+   "77": "Shelf"
+  },
+  "no_write": {
+   "77": [
+    "any"
+   ]
+  },
+  "logs_absent": [
+   "RFID_AUTO_ENROLLED slot=2 spool_id=77"
+  ],
+  "alerts_allowed": [
+   "rfid",
+   "slot 2",
+   "unbound",
+   "needs"
+  ],
+  "logs_present": [
+   "RFID_SIG_CANDIDATE_SKIPPED slot=2 spool_id=77 tray_filament_id=GFA00 spool_external_id=GFA01"
+  ]
+ }
 }
