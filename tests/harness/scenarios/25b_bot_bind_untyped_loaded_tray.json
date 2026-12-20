@@ -1,0 +1,78 @@
+{
+ "id": "25b_bot_bind_untyped_loaded_tray",
+ "title": "The bot binds onto a loaded slot with no filament type set (the tray reads Empty with exists: true) (seed 1, print-ops side)",
+ "notes": "Seed 1 through print-ops (IN-1871, live 12-19 23:44). Same tray as 25: a non-RFID spool is in slot 2 with no filament type set, so the P1S reports state Empty / empty: true, and home-assistant-config's ha-bambulab patch adds exists: true. Filament IQ already treats it as loaded (fiq #185, scenario 25). Live, Jerry asked the bot to bind and print-ops refused: 'still shows slot as empty' (its empty check ignores exists). Correct: print-ops' bot bind takes exists: true as loaded, the bind goes through, and spool 140 ends at AMS1_Slot2.",
+ "reconcile": true,
+ "settle_s": 700,
+ "spools": [
+  {
+   "spool_id": 140,
+   "material": "PLA",
+   "color": "30A040",
+   "filament_db_id": 240,
+   "name": "Fake PLA Green",
+   "spoolman_remaining_g": 700,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 2,
+   "state": "Empty",
+   "attributes": {
+    "empty": true,
+    "exists": true,
+    "type": "",
+    "color": "#00000000",
+    "name": "",
+    "remain": -1,
+    "tag_uid": "0000000000000000",
+    "tray_uuid": "00000000000000000000000000000000"
+   }
+  },
+  {
+   "t": 60,
+   "event": "bot_bind",
+   "slot": 2,
+   "spool_id": 140
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "helpers": {
+   "2": {
+    "spool_id": "140"
+   }
+  },
+  "location": {
+   "140": "AMS1_Slot2"
+  },
+  "logs_absent": [
+   "NONRFID_EMPTY_TRAY_CLEAR"
+  ],
+  "no_write": {
+   "140": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 2"
+  ],
+  "bot_replies": [
+   {
+    "state": "ok"
+   }
+  ]
+ },
+ "print_ops": true,
+ "xfail": {
+  "reason": "print-ops' bind empty check ignores exists: true and refuses 'still shows slot 2 as empty' (runner #2344)",
+  "in": "IN-1871"
+ }
+}
