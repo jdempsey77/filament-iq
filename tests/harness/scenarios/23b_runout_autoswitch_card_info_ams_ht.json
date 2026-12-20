@@ -1,7 +1,7 @@
 {
  "id": "23b_runout_autoswitch_card_info_ams_ht",
  "title": "An AMS HT run-out auto-switch (global slot 5 -> 6) names Print Shop's slot numbers on the print card",
- "notes": "Variant of 23 for the AMS HT units (runner #2329, superseding print-ops #364, whose review found it): each AMS HT is its own one-tray unit, so the printer names global slot 5 by its unit and per-unit slot, 'AMS B Slot 1 filament has run out and automatically switched to the slot with the same filament'. The card must use Print Shop's own numbers, 'Slot 5 ran out; the printer switched to slot 6', not the per-unit 'Slot 1'. The exact printer wording for an HT unit is modelled on the runner job's spec ('AMS HT/unit-B message for its first slot'), not yet seen live.",
+ "notes": "Variant of 23 for the AMS HT units (runner #2329, superseding print-ops #364, whose review found it): each AMS HT is its own one-tray unit, so the printer names global slot 5 by its unit and per-unit slot, 'AMS B Slot 1 filament has run out and automatically switched to the slot with the same filament'. The card must use Print Shop's own numbers, 'Slot 5 ran out; the printer switched to slot 6', not the per-unit 'Slot 1'. The exact printer wording for an HT unit is modelled on the runner job's spec ('AMS HT/unit-B message for its first slot'), not yet seen live. Fixed by print-ops #365 (runner #2329, merged 12-20).",
  "print_ops": true,
  "slots": [
   {
@@ -133,9 +133,5 @@
     "problem": null
    }
   ]
- },
- "xfail": {
-  "reason": "print-ops main shows an auto-switch as 'The printer reports a problem'; the fix (runner #2329) must also name global slot 5, not the per-unit 'Slot 1'",
-  "in": "IN-1871"
  }
 }
