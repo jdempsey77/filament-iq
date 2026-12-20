@@ -209,6 +209,20 @@ class PrintOpsWorld:
         code, body = self.m.bot_bind.handle(headers, PEER, str(slot), raw)
         return {"code": code, **body}
 
+    def bot_unbind(self, slot, expected_spool_id):
+        """ops-bot's POST /api/bot/slots/{slot}/unbind {expected_spool_id} (IN-1869), as server.py would hand it to
+        bot_bind.handle_unbind (same headers and peer as bot_bind). print-ops without it answers state "missing",
+        so a scenario that needs it fails on its checks (FAIL in prove.sh), not with a crash (ERROR)."""
+        fn = getattr(self.m.bot_bind, "handle_unbind", None)
+        if fn is None:
+            return {"code": 404, "ok": False, "state": "missing", "slot": slot,
+                    "why": "print-ops has no bot unbind (bot_bind.handle_unbind, IN-1869)"}
+        raw = _json.dumps({"expected_spool_id": expected_spool_id}).encode()
+        headers = {"host": self.m.bot_auth.LOOPBACK_HOST, self.m.bot_auth.KEY_HEADER: self.bot_key,
+                   "content-type": "application/json", "content-length": str(len(raw))}
+        code, body = fn(headers, PEER, str(slot), raw)
+        return {"code": code, **body}
+
     def print_card(self):
         """The Printer tab's print card, as GET /api/printer builds it: printer.fetch_states() through the fake HA,
         then printer.build_printer (no Spoolman spools, an empty control log, now = the harness clock)."""
