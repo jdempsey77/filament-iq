@@ -209,6 +209,21 @@ class PrintOpsWorld:
         code, body = self.m.bot_bind.handle(headers, PEER, str(slot), raw)
         return {"code": code, **body}
 
+    def print_card(self):
+        """The Printer tab's print card, as GET /api/printer builds it: printer.fetch_states() through the fake HA,
+        then printer.build_printer (no Spoolman spools, an empty control log, now = the harness clock)."""
+        p = self.m.printer
+        p.clear_cache()
+        states = p.fetch_states()
+        out = p.build_printer(states, None, now=_real_datetime_class().fromtimestamp(self.h.clock.now, _utc()),
+                              log_entries=[])
+        return out.get("card") or {}
+
+
+def _utc():
+    import datetime
+    return datetime.timezone.utc
+
 
 def _real_datetime_class():
     import datetime

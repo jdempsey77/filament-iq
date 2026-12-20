@@ -148,6 +148,13 @@ skipped, so filament-iq's own CI is unchanged until slice 3.
 - Event `bot_bind` (`slot`, `spool_id`): ops-bot's `POST /api/bot/slots/N/bind`, through `bot_bind.handle`.
   Expectation `bot_replies`: `[{"state": "refused", "why_has": "GFA00"}]` (each key must equal; `why_has` is a
   substring of `why`, case ignored).
+- Event `printer_error` (`lines`, `on`, default true): the printer's `binary_sensor.<prefix>_print_error`, with
+  ha-bambulab's numbered attributes (`1-Error`, ...). `"on": false` clears it.
+- Event `print_card`: reads the Printer tab's print card the way `GET /api/printer` builds it
+  (`printer.fetch_states()` + `printer.build_printer`, now = the harness clock). Expectation `print_cards`, one per
+  read, in order: `{"kind": "info", "headline": "...", "lines_have": "...", "not_headline": "..."}` (each other key
+  must equal; `lines_have` is a substring of the lines, `not_headline` must not be in the headline, case ignored) or
+  `{"problem": null}` for no problem shown.
 - A shelf spool may carry `external_id` (Spoolman's filament external_id; live it's the Bambu id, e.g. GFA00).
 - Trays carry the attributes HA's Bambu sensor really has (`filament_id`, `exists`, ...). No invented ones: 21b exists
   because print-ops reads `tray_info_idx`, which the real sensor doesn't have.

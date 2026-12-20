@@ -22,7 +22,7 @@ import printops_world  # noqa: E402
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
 _EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
            "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart",
-           "bot_bind"}  # IN-1871: the last five
+           "bot_bind", "printer_error", "print_card"}  # IN-1871: from load on
 
 
 def _load(path):
@@ -169,3 +169,18 @@ def test_function_local_time_import_uses_the_fake_clock(tmp_path, monkeypatch):
     assert local_time.strftime("%Y", local_time.gmtime(0)) == "1970"  # the rest of the module is the real one
     for entry in (getattr(h.reconcile, "_rfid_identity_tracker", None) or {}).values():
         assert fiq_harness.EPOCH <= entry["change_ts"] <= h.clock.now, entry
+
+
+def test_printer_error_replaces_its_attributes(tmp_path):
+    """IN-1871 (fiq#191 gate follow-up): like ha-bambulab's sensor, binary_sensor.<prefix>_print_error carries only
+    the current errors. A shorter later error or "on": false must not keep old N-Error text."""
+    h = fiq_harness.Harness({"id": "x", "title": "x", "slots": [], "timeline": [], "expect": {}}, tmp_path)
+    eid = f"binary_sensor.{fiq_harness.PREFIX}_print_error"
+    h._ev_printer_error({"lines": ["first fault", "second fault"]})
+    assert h.ha.entities[eid]["attributes"] == {"1-Error": "first fault", "2-Error": "second fault"}
+    h._ev_printer_error({"lines": ["only fault"]})
+    assert h.ha.entities[eid]["state"] == "on"
+    assert h.ha.entities[eid]["attributes"] == {"1-Error": "only fault"}
+    h._ev_printer_error({"on": False})
+    assert h.ha.entities[eid]["state"] == "off"
+    assert h.ha.entities[eid]["attributes"] == {}

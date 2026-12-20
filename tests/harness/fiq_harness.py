@@ -510,6 +510,7 @@ class Harness:
         self._requests = 0
         self.world = None           # IN-1871 slice 2: PrintOpsWorld when the scenario sets "print_ops"
         self.bot_replies = []       # what print-ops' bot bind answered, in order
+        self.print_cards = []       # print-ops' print card at each print_card event, in order
         self.cache_dir = os.path.join(self.tmp, "ha-bambulab", "prints", "cache")
         os.makedirs(self.cache_dir, exist_ok=True)
         self.data_dir = os.path.join(self.tmp, "data")
@@ -844,12 +845,31 @@ class Harness:
         reply["t"] = self.clock.now - EPOCH
         self.bot_replies.append(reply)
 
+    def _ev_printer_error(self, ev):
+        # IN-1871 seed 4: the printer's error sensor (binary_sensor.<prefix>_print_error) with ha-bambulab's numbered
+        # attributes ("1-Error", "1-Code", ...). "lines": the error texts; "on": false clears it.
+        on = ev.get("on", True)
+        attrs = {}
+        for i, line in enumerate(ev.get("lines", []), 1):
+            attrs[f"{i}-Error"] = line
+        # replace, not merge: like ha-bambulab, the sensor carries only the current errors (a cleared or shorter error
+        # must not keep old N-Error text)
+        self.ha.set(f"binary_sensor.{PREFIX}_print_error", "on" if on else "off", attrs, replace_attributes=True)
+
+    def _ev_print_card(self, ev):
+        # IN-1871 seed 4: read print-ops' print card (GET /api/printer's card). Needs "print_ops": true.
+        if self.world is None:
+            raise ValueError("print_card needs \"print_ops\": true in the scenario")
+        card = self.world.print_card()
+        self.print_cards.append({"t": self.clock.now - EPOCH, "state": card.get("state"),
+                                 "problem": card.get("problem")})
+
     _EVENT_HANDLERS = {
         "print_start": _ev_print_start, "active_slot": _ev_active_slot, "rfid": _ev_rfid, "progress": _ev_progress,
         "runout": _ev_runout, "offline": _ev_offline, "online": _ev_online, "pause": _ev_print_state,
         "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
         "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
-        "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind,
+        "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
     }
 
     def patch_edges(self, monkeypatch):
@@ -924,7 +944,7 @@ class Harness:
                 "owed": owed, "disagree": sorted(int(k) for k in ledger),
                 "helpers": helpers, "trays": trays, "bind_results": bind_results, "reconciler_status": status,
                 "set_filament": list(self.printer.set_calls), "logs": self.all_logs(),
-                "bot_replies": list(self.bot_replies)}
+                "bot_replies": list(self.bot_replies), "print_cards": list(self.print_cards)}
 
     def all_logs(self):
         """(t, app name, level, message) for every app instance, including those stopped by a restart, in t order."""
@@ -1164,9 +1184,41 @@ def _check_bot_replies(exp, res, tol):      # IN-1871 slice 2: [{"state": "refus
     return bad
 
 
+def _check_print_cards(exp, res, tol):
+    # IN-1871 seed 4: [{"kind": "info", "headline": "...", "lines_have": "...", "not_headline": "..."}] or
+    # [{"problem": null}]: the card's problem object at each print_card event, in order.
+    bad = []
+    if exp.get("print_cards") is None:
+        return bad
+    got, want = res.get("print_cards", []), exp["print_cards"]
+    if len(got) != len(want):
+        bad.append(f"{len(got)} print card read(s), expected {len(want)}")
+    for i, (g, w) in enumerate(zip(got, want)):
+        prob = g.get("problem")
+        where = f"print card {i + 1} (t={g.get('t')})"
+        if "problem" in w and w["problem"] is None:
+            if prob is not None:
+                bad.append(f"{where}: problem {prob!r}, expected none")
+            continue
+        if not isinstance(prob, dict):
+            bad.append(f"{where}: no problem shown (card state {g.get('state')!r}), expected {w!r}")
+            continue
+        for k, v in w.items():
+            if k == "lines_have":
+                text = " ".join(str(x) for x in prob.get("lines") or [])
+                if str(v).lower() not in text.lower():
+                    bad.append(f"{where}: lines {prob.get('lines')!r} do not say {v!r}")
+            elif k == "not_headline":
+                if str(v).lower() in str(prob.get("headline") or "").lower():
+                    bad.append(f"{where}: headline {prob.get('headline')!r} (must not say {v!r})")
+            elif str(prob.get(k)) != str(v):
+                bad.append(f"{where}: {k} = {prob.get(k)!r}, expected {v!r} (headline {prob.get('headline')!r})")
+    return bad
+
+
 CHECKS = (_check_charged, _check_per_print, _check_remaining, _check_emptied, _check_methods, _check_location,
           _check_no_write, _check_ledger, _check_helpers, _check_tray, _check_bind_results, _check_logs,
-          _check_reconciler_status, _check_bot_replies, _check_alerts)
+          _check_reconciler_status, _check_bot_replies, _check_print_cards, _check_alerts)
 
 
 def check(scenario, res):
