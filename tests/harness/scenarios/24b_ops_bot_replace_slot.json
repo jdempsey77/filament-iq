@@ -80,9 +80,5 @@
    "slot 4"
   ]
  },
- "ops_bot": true,
- "xfail": {
-  "reason": "print-ops keeps its 10 s binding cache after a confirmed unbind, so the replace's bind is refused as 'slot 4 holds spool 130' (runner #2339)",
-  "in": "IN-1887"
- }
+ "ops_bot": true
 }
