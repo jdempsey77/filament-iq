@@ -1,7 +1,7 @@
 {
  "id": "06c_rfid_runout_spoolman_above_gauge",
  "title": "RFID spool runs out while Spoolman holds more than its gauge: it ends at 0 and the backup is charged only its share (IN-1888)",
- "notes": "IN-1888, recorded from the live print of 12-19 (Parkside, 129.39 g). Spool 141 (RFID, gauge 6% = 60 g) but Spoolman holds 132 g. It feeds the print for 11454 s and runs out; the AMS switches to spool 146 (same filament), which finishes in 1201 s and whose gauge doesn't move. Live, the run-out split was right (141: 117.11 g, 146: 12.28 g), but swap detection then read 141's end as Spoolman's 132 g, saw a 72 g rise on an RFID tray and charged 141 only its 60 g start reading (rfid_delta_swapped): 141 kept 71.9 g after physically running out. Correct: a spool that ran out ends at 0 g and Empty (charged what Spoolman held); the backup is charged its time share; no swap charge. The live end reading for slot 1 was 132 g, above its 60 g start, after it ran out (PRINT_FINISH_CAPTURED end_snapshot 1: 132.0). Its source isn't recorded (HA's history isn't readable from disco); the scenario sets the empty tray's gauge to 132 g at the finish so the swap check sees what it saw live.",
+ "notes": "IN-1888, recorded from the live print of 12-19 (Parkside, 129.39 g). Spool 141 (RFID, gauge 6% = 60 g) but Spoolman holds 132 g. It feeds the print for 11454 s and runs out; the AMS switches to spool 146 (same filament), which finishes in 1201 s and whose gauge doesn't move. Live, the run-out split was right (141: 117.11 g, 146: 12.28 g), but swap detection then read 141's end as Spoolman's 132 g, saw a 72 g rise on an RFID tray and charged 141 only its 60 g start reading (rfid_delta_swapped): 141 kept 71.9 g after physically running out. Correct: a spool that ran out ends at 0 g and Empty (charged what Spoolman held); the backup is charged its time share; no swap charge. The live end reading for slot 1 was 132 g, above its 60 g start, after it ran out (PRINT_FINISH_CAPTURED end_snapshot 1: 132.0). Its source isn't recorded (HA's history isn't readable from disco); the scenario sets the empty tray's gauge to 132 g at the finish so the swap check sees what it saw live. Full chain (IN-1871 rule 12-19 23:49): reconcile and print-ops run too; after the finish print-ops' card shows no problem.",
  "slots": [
   {
    "slot": 1,
@@ -66,6 +66,10 @@
    "t": 12655,
    "event": "end",
    "status": "finish"
+  },
+  {
+   "t": 12700,
+   "event": "print_card"
   }
  ],
  "expect": {
@@ -90,6 +94,17 @@
    "SPOOL_SWAP_DETECTED",
    "rfid_delta_swapped"
   ],
-  "tolerance_g": 1.0
- }
+  "tolerance_g": 1.0,
+  "print_cards": [
+   {
+    "problem": null
+   }
+  ],
+  "location": {
+   "141": "Empty"
+  }
+ },
+ "reconcile": true,
+ "print_ops": true,
+ "settle_s": 900
 }
