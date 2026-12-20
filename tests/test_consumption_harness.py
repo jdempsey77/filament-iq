@@ -17,10 +17,12 @@ if _HARNESS not in sys.path:
     sys.path.insert(0, _HARNESS)
 
 import fiq_harness  # noqa: E402
+import printops_world  # noqa: E402
 
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
 _EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
-           "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart"}  # IN-1871: the last four
+           "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart",
+           "bot_bind"}  # IN-1871: the last five
 
 
 def _load(path):
@@ -65,6 +67,8 @@ def test_scenario_files_are_valid():
 @pytest.mark.parametrize("path", _params())
 def test_consumption_scenario(path, tmp_path, monkeypatch):
     sc = _load(path)
+    if sc.get("print_ops") and not printops_world.available():
+        pytest.skip("needs print-ops: set HARNESS_PRINT_OPS to a print-ops checkout (IN-1871)")
     h = fiq_harness.Harness(sc, tmp_path)
     res = h.run(monkeypatch)
     bad = fiq_harness.check(sc, res)

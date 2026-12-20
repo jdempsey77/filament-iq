@@ -1,0 +1,227 @@
+"""IN-1871 slice 2: print-ops in the harness world.
+
+The REAL print-ops code (its ui/ modules, from a print-ops checkout) runs in-process against the harness's fake HA and
+fake Spoolman, on the harness clock. Only the edges are fake:
+
+- HTTP: `requests.sessions.Session.request` is patched, so every `requests.get/post/patch` print-ops makes (and
+  slot_bind's captured http_post/http_get) lands on HA's REST face here (`/api/states`, `/api/states/<id>`,
+  `/api/events/<event>`, `/api/services/<domain>/<service>`, bearer token checked) or on the FakeSpoolman.
+- Time: print-ops' sleeps advance the harness clock (so Filament IQ's timers run while print-ops waits for an answer,
+  as they would live); its monotonic clocks and "now" read the harness clock.
+- Config: env (HA URL, token, entity prefix, data dir, bot key file, kill switches) set before the import;
+  `printer.HA_URL` and `spoolman.SPOOLMAN_URL` are pointed at the fakes.
+
+Where print-ops comes from: HARNESS_PRINT_OPS = a print-ops checkout (or an exported tree) that has ui/. Unset, the
+scenarios that need print-ops are skipped. Needs print-ops' runtime deps (requests, fastapi) in the interpreter.
+
+Fake data only: 192.0.2.x URLs, a key built at runtime.
+"""
+
+from __future__ import annotations
+
+import json as _json
+import os
+import secrets
+import sys
+import types
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import fiq_harness as fh
+
+ENV = "HARNESS_PRINT_OPS"
+HA_URL = "http://192.0.2.2:8123"
+PEER = "127.0.0.1"
+# print-ops' ui modules the bind path uses; imported once per process from HARNESS_PRINT_OPS/ui
+MODULES = ("printer", "binding", "printcard", "control", "print_dryrun", "start_login", "slot_bind", "bot_auth",
+           "bot_bind", "spoolman")
+
+
+def ui_dir():
+    root = os.environ.get(ENV, "").strip()
+    if not root:
+        return None
+    ui = os.path.join(os.path.abspath(root), "ui")
+    return ui if os.path.isfile(os.path.join(ui, "bot_bind.py")) else None
+
+
+def available():
+    if ui_dir() is None:
+        return False
+    try:
+        import requests  # noqa: F401
+        import fastapi  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+_MODS = None
+_TOKEN = "harness-" + secrets.token_hex(8)    # built at runtime: never a literal token in the repo
+
+
+def _load(tmpdir):
+    """Import print-ops' ui modules (once per process). Env first: some modules read it at import."""
+    global _MODS
+    if _MODS is not None:
+        return _MODS
+    ui = ui_dir()
+    os.environ.setdefault("HOME_ASSISTANT_URL", HA_URL)
+    os.environ["HOME_ASSISTANT_TOKEN"] = _TOKEN
+    os.environ["PRINTER_ENTITY_PREFIX"] = fh.PREFIX
+    os.environ.setdefault("PRINT_OPS_DATA_DIR", os.path.join(str(tmpdir), "print-ops-data"))
+    if ui not in sys.path:
+        sys.path.insert(0, ui)
+    import importlib
+    _MODS = types.SimpleNamespace(**{m: importlib.import_module(m) for m in MODULES})
+    return _MODS
+
+
+class _FakeTimeMod(types.ModuleType):
+    """`time` for a print-ops module: sleep advances the harness clock; time/monotonic read it."""
+
+    def __init__(self, world):
+        super().__init__("time")
+        self._w = world
+
+    def sleep(self, s):
+        self._w.sleep(s)
+
+    def time(self):
+        return self._w.h.clock.now
+
+    def monotonic(self):
+        return self._w.h.clock.now
+
+    def __getattr__(self, name):
+        import time as _t
+        return getattr(_t, name)
+
+
+class PrintOpsWorld:
+    def __init__(self, harness, monkeypatch, tmpdir):
+        self.h = harness
+        self.mp = monkeypatch
+        self.tmp = str(tmpdir)
+        self.calls = []            # every HTTP call print-ops made: {"method", "url", "status", "t"}
+        self.m = _load(tmpdir)
+        self._patch()
+
+    # edges -------------------------------------------------------------------------------------------------------
+    def _patch(self):
+        import requests
+        m, mp = self.m, self.mp
+        data = os.path.join(self.tmp, "print-ops-data")
+        os.makedirs(data, exist_ok=True)
+        key = "k-" + secrets.token_hex(32)      # print-ops wants >= 48 characters, file mode 0600 (bot_auth)
+        key_file = os.path.join(self.tmp, "bot.key")
+        with open(key_file, "w") as fh_:
+            fh_.write(key + "\n")
+        os.chmod(key_file, 0o600)
+        self.bot_key = key
+        mp.setenv("PRINT_OPS_BOT_KEY_FILE", key_file)
+        mp.setenv("PRINT_OPS_SLOT_BIND_ENABLED", "1")
+        mp.setenv("PRINT_OPS_BOT_BIND_ENABLED", "1")
+        mp.setattr(m.printer, "HA_URL", HA_URL)
+        mp.setattr(m.spoolman, "SPOOLMAN_URL", fh.SPOOLMAN_URL)
+        if hasattr(m.control, "DATA_DIR"):
+            from pathlib import Path
+            mp.setattr(m.control, "DATA_DIR", Path(data))
+        mp.setattr(requests.sessions.Session, "request", self._session_request)
+        ftime = _FakeTimeMod(self)
+        for name in ("printer", "binding", "bot_bind", "slot_bind", "print_dryrun", "control"):
+            mod = getattr(m, name)
+            if getattr(mod, "time", None) is not None and isinstance(getattr(mod, "time"), types.ModuleType):
+                mp.setattr(mod, "time", ftime)
+        mp.setattr(m.slot_bind, "clock", ftime.monotonic)
+        mp.setattr(m.slot_bind, "sleep", ftime.sleep)
+        dt = fh._datetime_module(self.h.clock).datetime
+        for name in ("printcard", "printer", "slot_bind", "binding", "control"):
+            mod = getattr(m, name)
+            if getattr(mod, "datetime", None) is _real_datetime_class():
+                mp.setattr(mod, "datetime", dt)
+        # caches are per process: start every scenario cold
+        m.printer.clear_cache()
+        m.binding.clear_cache()
+        if hasattr(m.printer, "reset_serial"):
+            m.printer.reset_serial()
+
+    def sleep(self, s):
+        self.h.ha.advance_to(self.h.clock.now + float(s))
+
+    # HTTP --------------------------------------------------------------------------------------------------------
+    def _session_request(self, method, url, params=None, data=None, headers=None, json=None, **kw):
+        # set on the Session class as a bound method of this world: requests calls it as session.request(method=, url=)
+        method = method.upper()
+        body = json
+        if body is None and data:
+            try:
+                body = _json.loads(data if isinstance(data, str) else data.decode())
+            except (ValueError, AttributeError):
+                body = None
+        if url.startswith(HA_URL):
+            status, payload = self._ha(method, url[len(HA_URL):], body, headers or {})
+        elif url.startswith(fh.SPOOLMAN_URL):
+            status, payload = self._spoolman(method, url, params, body)
+        else:
+            raise AssertionError(f"print-ops called an address outside the harness: {method} {url}")
+        self.calls.append({"method": method, "url": url, "status": status, "t": self.h.clock.now - fh.EPOCH})
+        return _response(url, status, payload)
+
+    def _ha(self, method, path, body, headers):
+        ha = self.h.ha
+        auth = {k.lower(): v for k, v in headers.items()}.get("authorization", "")
+        if auth != f"Bearer {_TOKEN}":
+            return 401, {"message": "401: Unauthorized"}
+        path = path.split("?")[0]
+        if method == "GET" and path == "/api/states":
+            return 200, [ha.get_state(e, "all") for e in sorted(ha.entities)]
+        if method == "GET" and path.startswith("/api/states/"):
+            row = ha.get_state(path[len("/api/states/"):], "all")
+            return (200, row) if row is not None else (404, {"message": "Entity not found."})
+        if method == "POST" and path.startswith("/api/events/"):
+            event = path[len("/api/events/"):]
+            ha.fire_event(event, by="print-ops", **(body or {}))
+            return 200, {"message": f"Event {event} fired."}
+        if method == "POST" and path.startswith("/api/services/"):
+            domain, service = path[len("/api/services/"):].split("/", 1)
+            ha.call_service(f"{domain}/{service}", **(body or {}))
+            return 200, []
+        return 404, {"message": f"fake HA: no route {method} {path}"}
+
+    def _spoolman(self, method, url, params, body):
+        if params:
+            url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, data=_json.dumps(body).encode() if body is not None else None, method=method)
+        try:
+            with self.h.spoolman.urlopen(req) as r:
+                return r.status, _json.loads(r.read().decode())
+        except urllib.error.HTTPError as exc:
+            return exc.code, {"message": "not found"}
+
+    # what a scenario drives --------------------------------------------------------------------------------------
+    def bot_bind(self, slot, spool_id):
+        """ops-bot's POST /api/bot/slots/{slot}/bind {spool_id}, as server.py hands it to bot_bind.handle."""
+        raw = _json.dumps({"spool_id": spool_id}).encode()
+        headers = {"host": self.m.bot_auth.LOOPBACK_HOST, self.m.bot_auth.KEY_HEADER: self.bot_key,
+                   "content-type": "application/json", "content-length": str(len(raw))}
+        code, body = self.m.bot_bind.handle(headers, PEER, str(slot), raw)
+        return {"code": code, **body}
+
+
+def _real_datetime_class():
+    import datetime
+    return datetime.datetime
+
+
+def _response(url, status, payload):
+    import requests
+    r = requests.models.Response()
+    r.status_code = status
+    r._content = _json.dumps(payload).encode()
+    r.headers["Content-Type"] = "application/json"
+    r.url = url
+    r.encoding = "utf-8"
+    r.reason = {200: "OK", 401: "Unauthorized", 404: "Not Found"}.get(status, "")
+    return r

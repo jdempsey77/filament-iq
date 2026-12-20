@@ -131,6 +131,27 @@ New expectations:
 - `logs_present` / `logs_absent`: regexes over every app log line (DEBUG included).
 - `reconciler_status_not`: words `input_text.filament_iq_reconciler_status` must not contain after.
 
+### print-ops in the world (IN-1871 slice 2)
+
+A scenario with `"print_ops": true` also runs the REAL print-ops code (its `ui/` modules) in the same world
+(`printops_world.py`). Point `HARNESS_PRINT_OPS` at a print-ops checkout (or an exported tree with `ui/`), and use an
+interpreter with print-ops' runtime deps (`requests`, `fastapi`; `vtk` isn't needed). Without them the scenario is
+skipped, so filament-iq's own CI is unchanged until slice 3.
+
+- HTTP: `requests.sessions.Session.request` is patched. print-ops' calls land on the fake HA's REST face
+  (`/api/states`, `/api/states/<id>`, `/api/events/<e>`, `/api/services/<d>/<s>`, bearer token checked) or on the
+  FakeSpoolman. An address outside the harness fails the test.
+- Time: print-ops' sleeps advance the harness clock, so Filament IQ's timers run while print-ops waits for its answer,
+  as they do live. Its monotonic clocks and "now" read the harness clock.
+- Config: the env it reads (HA URL and token, entity prefix, data dir, a 0600 bot key file built at runtime, the bind
+  kill switches) is set by the world.
+- Event `bot_bind` (`slot`, `spool_id`): ops-bot's `POST /api/bot/slots/N/bind`, through `bot_bind.handle`.
+  Expectation `bot_replies`: `[{"state": "refused", "why_has": "GFA00"}]` (each key must equal; `why_has` is a
+  substring of `why`, case ignored).
+- A shelf spool may carry `external_id` (Spoolman's filament external_id; live it's the Bambu id, e.g. GFA00).
+- Trays carry the attributes HA's Bambu sensor really has (`filament_id`, `exists`, ...). No invented ones: 21b exists
+  because print-ops reads `tray_info_idx`, which the real sensor doesn't have.
+
 ### Proving a scenario against real commits (`prove.sh`)
 
 ```bash
