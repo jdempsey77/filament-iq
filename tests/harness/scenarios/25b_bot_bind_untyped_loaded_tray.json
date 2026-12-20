@@ -70,9 +70,5 @@
   ]
  },
  "print_ops": true,
- "xfail": {
-  "reason": "print-ops' bind empty check ignores exists: true and refuses 'still shows slot 2 as empty' (runner #2344)",
-  "in": "IN-1871"
- },
  "ops_bot": true
 }
