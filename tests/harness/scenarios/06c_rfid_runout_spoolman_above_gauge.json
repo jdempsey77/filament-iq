@@ -1,0 +1,95 @@
+{
+ "id": "06c_rfid_runout_spoolman_above_gauge",
+ "title": "RFID spool runs out while Spoolman holds more than its gauge: it ends at 0 and the backup is charged only its share (IN-1888)",
+ "notes": "IN-1888, recorded from the live print of 12-19 (Parkside, 129.39 g). Spool 141 (RFID, gauge 6% = 60 g) but Spoolman holds 132 g. It feeds the print for 11454 s and runs out; the AMS switches to spool 146 (same filament), which finishes in 1201 s and whose gauge doesn't move. Live, the run-out split was right (141: 117.11 g, 146: 12.28 g), but swap detection then read 141's end as Spoolman's 132 g, saw a 72 g rise on an RFID tray and charged 141 only its 60 g start reading (rfid_delta_swapped): 141 kept 71.9 g after physically running out. Correct: a spool that ran out ends at 0 g and Empty (charged what Spoolman held); the backup is charged its time share; no swap charge. The live end reading for slot 1 was 132 g, above its 60 g start, after it ran out (PRINT_FINISH_CAPTURED end_snapshot 1: 132.0). Its source isn't recorded (HA's history isn't readable from disco); the scenario sets the empty tray's gauge to 132 g at the finish so the swap check sees what it saw live.",
+ "slots": [
+  {
+   "slot": 1,
+   "spool_id": 141,
+   "rfid": true,
+   "material": "PLA",
+   "color": "808080",
+   "filament_id": "GFA05",
+   "filament_db_id": 241,
+   "remain": 6,
+   "spoolman_remaining_g": 132.0
+  },
+  {
+   "slot": 2,
+   "spool_id": 146,
+   "rfid": true,
+   "material": "PLA",
+   "color": "808080",
+   "filament_id": "GFA05",
+   "filament_db_id": 241,
+   "remain": 100
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "print_start",
+   "task": "fake_parkside",
+   "active_slot": 1,
+   "threemf": [
+    {
+     "used_g": 129.39,
+     "used_m": 43.13,
+     "color": "808080",
+     "material": "PLA",
+     "filament_id": "GFA05"
+    }
+   ]
+  },
+  {
+   "t": 6000,
+   "event": "rfid",
+   "slot": 1,
+   "remain": 3
+  },
+  {
+   "t": 11454,
+   "event": "runout",
+   "slot": 1,
+   "to": 2
+  },
+  {
+   "t": 12650,
+   "event": "tray",
+   "slot": 1,
+   "attributes": {
+    "tray_weight": 1000,
+    "remain": 13.2
+   }
+  },
+  {
+   "t": 12655,
+   "event": "end",
+   "status": "finish"
+  }
+ ],
+ "expect": {
+  "charged": {
+   "141": 132.0,
+   "146": 12.28
+  },
+  "remaining_g": {
+   "141": 0.0,
+   "146": 987.72
+  },
+  "emptied": [
+   141
+  ],
+  "not_emptied": [
+   146
+  ],
+  "alerts": [
+   "spool depleted"
+  ],
+  "logs_absent": [
+   "SPOOL_SWAP_DETECTED",
+   "rfid_delta_swapped"
+  ],
+  "tolerance_g": 1.0
+ }
+}
