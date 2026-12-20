@@ -1,0 +1,141 @@
+{
+ "id": "23_runout_autoswitch_card_info",
+ "title": "An AMS run-out auto-switch shows on the print card as info, not a problem, and charges both spools (seed 4)",
+ "notes": "Seed 4 of IN-1871 (runner #2321, print-ops #364). Spool 30 in slot 3 runs out 30% into the print and the AMS switches to spool 31 in slot 4 (same filament): the printer raises print_error with its own text 'AMS A Slot 3 filament has run out and automatically switched to the slot with the same filament'. Live, the print card showed 'The printer reports a problem' for this, a normal event the printer handled itself. Correct (#364): a neutral info notice, 'Switched to the backup spool', naming slot 3 and the slot now feeding (4); after the print ends, no problem. Filament IQ side as in 06: spool 30 charged its 30 g and emptied, spool 31 its own 70 g.",
+ "print_ops": true,
+ "slots": [
+  {
+   "slot": 3,
+   "spool_id": 30,
+   "rfid": true,
+   "material": "PLA",
+   "color": "FFFFFF",
+   "filament_id": "GFA01",
+   "filament_db_id": 102,
+   "remain": 3
+  },
+  {
+   "slot": 4,
+   "spool_id": 31,
+   "rfid": true,
+   "material": "PLA",
+   "color": "FFFFFF",
+   "filament_id": "GFA01",
+   "filament_db_id": 102,
+   "remain": 100
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "print_start",
+   "task": "fake_autoswitch_card",
+   "active_slot": 3,
+   "threemf": [
+    {
+     "used_g": 100.0,
+     "used_m": 33.33,
+     "color": "FFFFFF",
+     "material": "PLA",
+     "filament_id": "GFA01"
+    }
+   ]
+  },
+  {
+   "t": 500,
+   "event": "rfid",
+   "slot": 3,
+   "remain": 2
+  },
+  {
+   "t": 900,
+   "event": "rfid",
+   "slot": 3,
+   "remain": 1
+  },
+  {
+   "t": 1080,
+   "event": "runout",
+   "slot": 3,
+   "to": 4
+  },
+  {
+   "t": 1081,
+   "event": "printer_error",
+   "lines": [
+    "AMS A Slot 3 filament has run out and automatically switched to the slot with the same filament"
+   ]
+  },
+  {
+   "t": 1090,
+   "event": "print_card"
+  },
+  {
+   "t": 2000,
+   "event": "rfid",
+   "slot": 4,
+   "remain": 97
+  },
+  {
+   "t": 3000,
+   "event": "rfid",
+   "slot": 4,
+   "remain": 95
+  },
+  {
+   "t": 3590,
+   "event": "rfid",
+   "slot": 4,
+   "remain": 93
+  },
+  {
+   "t": 3595,
+   "event": "printer_error",
+   "on": false
+  },
+  {
+   "t": 3600,
+   "event": "end",
+   "status": "finish"
+  },
+  {
+   "t": 3610,
+   "event": "print_card"
+  }
+ ],
+ "expect": {
+  "charged": {
+   "30": 30.0,
+   "31": 70.0
+  },
+  "remaining_g": {
+   "30": 0.0,
+   "31": 930.0
+  },
+  "emptied": [
+   30
+  ],
+  "not_emptied": [
+   31
+  ],
+  "alerts": [
+   "spool depleted"
+  ],
+  "tolerance_g": 2.0,
+  "print_cards": [
+   {
+    "kind": "info",
+    "headline": "Switched to the backup spool",
+    "lines_have": "Slot 3 ran out; the printer switched to slot 4",
+    "not_headline": "reports a problem"
+   },
+   {
+    "problem": null
+   }
+  ]
+ },
+ "xfail": {
+  "reason": "print-ops main shows an auto-switch as 'The printer reports a problem' (the fix is print-ops #364)",
+  "in": "IN-1871"
+ }
+}

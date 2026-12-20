@@ -1,0 +1,3 @@
+### Added
+- Harness scenario 23 (IN-1871 seed 4, print-ops #364): when the AMS runs out and switches to a backup spool by itself, the print card must show a neutral info notice ("Switched to the backup spool", naming the slot that ran out and the one now feeding), not "The printer reports a problem". Both spools are still charged correctly. A strict xfail until print-ops #364 merges. `prove.sh` shows it FAILS at print-ops 202b122 and PASSES at #364 (7ee2cc5).
+- Harness events `printer_error` (the printer's error sensor) and `print_card` (print-ops' print card, as `/api/printer` builds it), and the `print_cards` expectation.
