@@ -852,7 +852,9 @@ class Harness:
         attrs = {}
         for i, line in enumerate(ev.get("lines", []), 1):
             attrs[f"{i}-Error"] = line
-        self.ha.set(f"binary_sensor.{PREFIX}_print_error", "on" if on else "off", attrs)
+        # replace, not merge: like ha-bambulab, the sensor carries only the current errors (a cleared or shorter error
+        # must not keep old N-Error text)
+        self.ha.set(f"binary_sensor.{PREFIX}_print_error", "on" if on else "off", attrs, replace_attributes=True)
 
     def _ev_print_card(self, ev):
         # IN-1871 seed 4: read print-ops' print card (GET /api/printer's card). Needs "print_ops": true.

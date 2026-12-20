@@ -135,7 +135,7 @@
   ]
  },
  "xfail": {
-  "reason": "print-ops main shows an auto-switch as 'The printer reports a problem' (the fix is print-ops #364)",
+  "reason": "print-ops main shows an auto-switch as 'The printer reports a problem' (the fix is runner #2329, superseding print-ops #364)",
   "in": "IN-1871"
  }
 }
