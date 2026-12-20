@@ -845,6 +845,15 @@ class Harness:
         reply["t"] = self.clock.now - EPOCH
         self.bot_replies.append(reply)
 
+    def _ev_bot_unbind(self, ev):
+        # IN-1871 seed 2 (IN-1869): ops-bot asks print-ops to unbind the slot (POST /api/bot/slots/N/unbind
+        # {expected_spool_id}). Its reply goes in bot_replies with the bind replies, in order. Needs "print_ops": true.
+        if self.world is None:
+            raise ValueError("bot_unbind needs \"print_ops\": true in the scenario")
+        reply = self.world.bot_unbind(int(ev["slot"]), int(ev["expected_spool_id"]))
+        reply["t"] = self.clock.now - EPOCH
+        self.bot_replies.append(reply)
+
     def _ev_printer_error(self, ev):
         # IN-1871 seed 4: the printer's error sensor (binary_sensor.<prefix>_print_error) with ha-bambulab's numbered
         # attributes ("1-Error", "1-Code", ...). "lines": the error texts; "on": false clears it.
@@ -869,7 +878,7 @@ class Harness:
         "runout": _ev_runout, "offline": _ev_offline, "online": _ev_online, "pause": _ev_print_state,
         "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
         "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
-        "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
+        "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "bot_unbind": _ev_bot_unbind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
     }
 
     def patch_edges(self, monkeypatch):

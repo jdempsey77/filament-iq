@@ -1,0 +1,98 @@
+{
+ "id": "24_bot_swap_unbind_then_bind",
+ "title": "Swapping a non-RFID spool by the bot: unbind the old spool, then bind the new one (seed 2, IN-1869)",
+ "notes": "Seed 2 of IN-1871 (IN-1869, live 12-19 14:18). Slot 4 holds non-RFID spool 130 (bound). Jerry swaps in 129 (a quick non-RFID swap: the tray never reads empty and keeps showing what was last set on it, so slot 4 stays bound to 130, as live), then asks the bot to bind 129. print-ops refuses: 'slot 4 holds spool 130: unbind it first', but the bot has no unbind, so the swap can't be finished from the bot. Correct (IN-1869 part 1, print-ops): the refusal says kind 'taken', and the bot can unbind the slot with POST /api/bot/slots/4/unbind {expected_spool_id: 130} (bot_bind.handle_unbind; the harness calls it like bot_bind.handle), then bind 129. After the swap: slot 4 holds 129 at AMS1_Slot4. Reconcile runs (it answers the bind and unbind requests).",
+ "reconcile": true,
+ "print_ops": true,
+ "settle_s": 900,
+ "spools": [
+  {
+   "spool_id": 129,
+   "material": "PLA",
+   "color": "2050D0",
+   "filament_db_id": 229,
+   "name": "Fake PLA Blue",
+   "spoolman_remaining_g": 800,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "slots": [
+  {
+   "slot": 4,
+   "spool_id": 130,
+   "rfid": false,
+   "material": "PLA",
+   "color": "D02020",
+   "filament_id": "Pa702881",
+   "filament_db_id": 230,
+   "name": "Fake PLA Red",
+   "spoolman_remaining_g": 900,
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 700,
+   "event": "bot_bind",
+   "slot": 4,
+   "spool_id": 129
+  },
+  {
+   "t": 720,
+   "event": "bot_unbind",
+   "slot": 4,
+   "expected_spool_id": 130
+  },
+  {
+   "t": 760,
+   "event": "bot_bind",
+   "slot": 4,
+   "spool_id": 129
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [
+   {
+    "state": "refused",
+    "kind": "taken",
+    "why_has": "slot 4 holds spool 130"
+   },
+   {
+    "state": "ok"
+   },
+   {
+    "state": "ok"
+   }
+  ],
+  "helpers": {
+   "4": {
+    "spool_id": "129"
+   }
+  },
+  "location": {
+   "129": "AMS1_Slot4"
+  },
+  "no_write": {
+   "129": [
+    "use",
+    "remaining",
+    "archived"
+   ],
+   "130": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 4"
+  ]
+ },
+ "xfail": {
+  "reason": "print-ops has no bot unbind and its taken refusal has no kind (IN-1869 part 1)",
+  "in": "IN-1869"
+ }
+}

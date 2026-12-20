@@ -148,6 +148,9 @@ skipped, so filament-iq's own CI is unchanged until slice 3.
 - Event `bot_bind` (`slot`, `spool_id`): ops-bot's `POST /api/bot/slots/N/bind`, through `bot_bind.handle`.
   Expectation `bot_replies`: `[{"state": "refused", "why_has": "GFA00"}]` (each key must equal; `why_has` is a
   substring of `why`, case ignored).
+- Event `bot_unbind` (`slot`, `expected_spool_id`): ops-bot's `POST /api/bot/slots/N/unbind` (IN-1869), through
+  `bot_bind.handle_unbind` with the same headers as `bot_bind`. Its reply joins `bot_replies` in order. A print-ops
+  without it answers `state: "missing"`, so the scenario fails on its checks.
 - Event `printer_error` (`lines`, `on`, default true): the printer's `binary_sensor.<prefix>_print_error`, with
   ha-bambulab's numbered attributes (`1-Error`, ...). `"on": false` clears it.
 - Event `print_card`: reads the Printer tab's print card the way `GET /api/printer` builds it

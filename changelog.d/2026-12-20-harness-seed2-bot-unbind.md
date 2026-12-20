@@ -1,0 +1,2 @@
+### Added
+- Harness scenario 24 (IN-1871 seed 2, IN-1869): a non-RFID swap from the bot. Slot 4 is bound to 130, Jerry swaps in 129, and the bot's bind is refused as `taken` ("slot 4 holds spool 130"). The bot unbinds slot 4 (expected 130), binds 129, and slot 4 holds 129. It is a strict xfail until print-ops gains the bot unbind and the `taken` kind (IN-1869 part 1). New harness event `bot_unbind`.
