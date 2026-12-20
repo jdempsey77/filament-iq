@@ -22,7 +22,7 @@ import printops_world  # noqa: E402
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
 _EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
            "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart",
-           "bot_bind", "bot_unbind", "printer_error", "print_card"}  # IN-1871: from load on
+           "bot_bind", "bot_unbind", "printer_error", "print_card", "ops_bot_say"}  # IN-1871: from load on
 
 
 def _load(path):
@@ -69,6 +69,8 @@ def test_consumption_scenario(path, tmp_path, monkeypatch):
     sc = _load(path)
     if sc.get("print_ops") and not printops_world.available():
         pytest.skip("needs print-ops: set HARNESS_PRINT_OPS to a print-ops checkout (IN-1871)")
+    if sc.get("ops_bot") and not os.environ.get(printops_world.OPS_BOT_ENV, "").strip():
+        pytest.skip("needs ops-bot: set HARNESS_OPS_BOT to an ops-bot checkout (IN-1869 part 2)")
     h = fiq_harness.Harness(sc, tmp_path)
     res = h.run(monkeypatch)
     bad = fiq_harness.check(sc, res)

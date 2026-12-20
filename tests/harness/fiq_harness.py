@@ -854,6 +854,16 @@ class Harness:
         reply["t"] = self.clock.now - EPOCH
         self.bot_replies.append(reply)
 
+    def _ev_ops_bot_say(self, ev):
+        # IN-1869 part 2: Jerry types `say` to ops-bot; ops-bot's real code talks to print-ops' real handlers. Its
+        # reply goes in bot_replies with the others ({state: ok/refused/..., why: the reply text}). Needs
+        # "print_ops": true and "ops_bot": true (HARNESS_OPS_BOT).
+        if self.world is None:
+            raise ValueError("ops_bot_say needs \"print_ops\": true in the scenario")
+        reply = self.world.ops_bot_say(str(ev["say"]))
+        reply["t"] = self.clock.now - EPOCH
+        self.bot_replies.append(reply)
+
     def _ev_printer_error(self, ev):
         # IN-1871 seed 4: the printer's error sensor (binary_sensor.<prefix>_print_error) with ha-bambulab's numbered
         # attributes ("1-Error", "1-Code", ...). "lines": the error texts; "on": false clears it.
@@ -879,6 +889,7 @@ class Harness:
         "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
         "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
         "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "bot_unbind": _ev_bot_unbind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
+        "ops_bot_say": _ev_ops_bot_say,
     }
 
     def patch_edges(self, monkeypatch):
