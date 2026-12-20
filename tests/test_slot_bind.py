@@ -263,3 +263,37 @@ def test_the_manual_enroll_event_path_is_unchanged():
     r = world(rfid=True)
     r._manual_enroll(2, 42)                    # no progress list: the existing caller's path still works
     assert any("lot_nr" in p["payload"] for p in r._spoolman.patches)
+
+
+# IN-1892: an explicit bind on an RFID tray whose tag names a different Bambu filament than the spool's external_id
+# is refused before anything is written (the same rule as IN-1876's auto-enroll guard). Before this, Filament IQ bound
+# it and wrote the tray's tag into the wrong spool's lot_nr (found by the full-chain harness, scenario 21b).
+def _fid_world(tray_fid, spool_fid, rfid=True):
+    s = h._spool(42, location="Shelf")
+    s["filament"]["external_id"] = spool_fid
+    r = world(rfid=rfid, spools=[s])
+    r.get_state(r._tray_entity_by_slot[2], attribute="all")["attributes"]["filament_id"] = tray_fid
+    return r
+
+
+def test_a_different_bambu_filament_on_an_rfid_tray_is_refused():
+    r = _fid_world("GFA00", "GFA01")
+    state, a = bind(r)
+    assert state == "refused", a
+    assert "GFA00" in a["why"] and "GFA01" in a["why"]
+    assert nothing_written(r)
+
+
+@pytest.mark.parametrize("tray_fid, spool_fid, rfid", [
+    ("GFA00", "GFA00", True),           # the same product
+    ("gfa00", "GFA00", True),           # case
+    ("GFA99", "GFA01", True),           # a generic tray id names no product
+    ("GFA00", "GFA99", True),           # nor does a generic external_id
+    ("GFA00", "bambu_pla_red", True),   # another kind of external_id
+    ("GFA00", "", True),                # none
+    ("", "GFA01", True),                # a tag with no filament id
+    ("GFA00", "GFA01", False),          # a non-RFID tray's filament id is only what was last set on it
+])
+def test_the_filament_id_rule_leaves_other_binds_alone(tray_fid, spool_fid, rfid):
+    state, a = bind(_fid_world(tray_fid, spool_fid, rfid))
+    assert state == "ok", a

@@ -570,6 +570,14 @@ class AmsPrintUsageSync(FilamentIQBase):
                 return first, second
         return None
 
+    def _spool_remaining_g(self, spool_id: int, spools_cache: dict) -> float:
+        """Spoolman's remaining grams for a spool: from this finish's cache, else one read (0.0 if unreadable)."""
+        cached = spools_cache.get(spool_id)
+        if cached:
+            return float(cached.get("remaining_weight") or 0)
+        fetched = self._spoolman_get(f"/api/v1/spool/{spool_id}")
+        return float(fetched.get("remaining_weight") or 0) if fetched else 0.0
+
     def _detect_runout_split(
         self,
         threemf_matched_slots: dict,
@@ -585,6 +593,7 @@ class AmsPrintUsageSync(FilamentIQBase):
 
         Returns updated threemf_matched_slots dict (may be unchanged).
         """
+        self._runout_proved_slots = set()   # IN-1888: set below only when this print's run-out order is proved
         if len(self._trays_used) <= 1:
             return threemf_matched_slots
         if len(threemf_matched_slots) != 1:
@@ -629,22 +638,29 @@ class AmsPrintUsageSync(FilamentIQBase):
         finishing_seconds = tray_times.get(finishing_slot, 0.0)
         total_seconds = depleted_seconds + finishing_seconds
 
-        if (
-            depleted_seconds > 0 and total_seconds > 0
-            and depleted_slot not in exact_depleted
-        ):
+        # IN-1888: a run-out the segment order proves (the depleted tray's last segment closed before the
+        # finishing tray's opened) emptied that spool. Its time share of the slicer grams is what it fed, but it
+        # is charged at least everything Spoolman holds for it, so it ends at 0 (live 12-19: a 117 g share of a
+        # spool Spoolman held at 132 g left 15 g on a spool that had run out). The finishing spool is charged its
+        # own time share. IN-1725's exact order (both trays Empty) keeps its remaining-based split below.
+        timed = depleted_seconds > 0 and finishing_seconds > 0 and depleted_slot not in exact_depleted
+        proved = timed and (
+            self._runout_order_by_segments(depleted_slot, finishing_slot) == (depleted_slot, finishing_slot))
+        if proved:
+            spoolman_remaining = self._spool_remaining_g(depleted_spool_id, spools_cache)
+            time_share = round((depleted_seconds / total_seconds) * total_3mf_g, 2)
+            depleted_share = round(max(time_share, spoolman_remaining), 2)
+            finishing_share = round(total_3mf_g - time_share, 2)
+            split_method = "runout_proved"
+            self._runout_proved_slots = {depleted_slot, finishing_slot}
+        elif timed:
             depleted_share = round((depleted_seconds / total_seconds) * total_3mf_g, 2)
             finishing_share = round(total_3mf_g - depleted_share, 2)
             split_method = "time_weighted"
             spoolman_remaining = depleted_share  # make max() in engine a no-op
         else:
             # Fallback: remaining-based
-            cached = spools_cache.get(depleted_spool_id)
-            if cached:
-                spoolman_remaining = float(cached.get("remaining_weight") or 0)
-            else:
-                fetched = self._spoolman_get(f"/api/v1/spool/{depleted_spool_id}")
-                spoolman_remaining = float(fetched.get("remaining_weight") or 0) if fetched else 0.0
+            spoolman_remaining = self._spool_remaining_g(depleted_spool_id, spools_cache)
             depleted_share = min(spoolman_remaining, total_3mf_g)
             finishing_share = total_3mf_g - depleted_share
             split_method = "remaining_based"
@@ -2324,7 +2340,13 @@ class AmsPrintUsageSync(FilamentIQBase):
         # the depleted spool started at). When detected, record start_g as
         # full consumption of the depleted spool and exclude from normal path.
         swapped_slots = {}  # {slot: start_g} for slots where swap detected
-        for slot in sorted(self._trays_used):
+        # IN-1888: a PROVED run-out split already accounts for both trays. The depleted tray's end reading is no
+        # gauge after it ran out (live 12-19: 60 g at start, 132 g at the finish), so it must not be re-read here as
+        # a swap. Other splits (time-weighted with an unclear order, remaining-based, both-Empty) keep swap
+        # detection as before (gate follow-up on #197): a real swap there is still caught.
+        split_slots = {s for s, (_, m) in threemf_matched_slots.items() if m in _RUNOUT_SPLIT_METHODS} & set(
+            getattr(self, "_runout_proved_slots", ()) or ())
+        for slot in sorted(self._trays_used - split_slots):
             start_uuid = self._start_tray_uuid.get(slot, "")
             end_uuid = end_tray_uuid.get(slot, "")
             start_g = self._start_snapshot.get(slot, 0.0)

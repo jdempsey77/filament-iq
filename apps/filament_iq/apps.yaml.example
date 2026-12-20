@@ -13,6 +13,9 @@ ams_rfid_reconcile:
   printer_serial: "YOUR_PRINTER_SERIAL"
   # Optional
   printer_model: "p1s"                    # default p1s; used for entity prefix
+  # IN-1873: if AppDaemon's copy of HA's state never loads after an HA restart, this app restarts the AppDaemon
+  # add-on once (hassio.addon_restart) after ~10 min, and pushes once if that didn't fix it ~10 min later.
+  appdaemon_addon_slug: "a0d7b954_appdaemon"   # default: the community AppDaemon add-on
   ams_units:                             # default: AMS Pro (1-4) + HT (5-6)
     - type: ams_2_pro
       ams_index: 0

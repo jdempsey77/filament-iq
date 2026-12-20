@@ -22,7 +22,7 @@ import printops_world  # noqa: E402
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
 _EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
            "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart",
-           "bot_bind", "bot_unbind", "printer_error", "print_card", "ops_bot_say"}  # IN-1871: from load on
+           "bot_bind", "bot_unbind", "printer_error", "print_card", "ops_bot_say", "printer_integration"}  # IN-1871: from load on
 
 
 def _load(path):

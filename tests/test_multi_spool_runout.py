@@ -381,7 +381,9 @@ def test_runout_split_time_weighted_when_active_times_available():
     spools_cache = {55: {"remaining_weight": 20.95, "id": 55}}
     result = app._detect_runout_split(matched, spools_cache)
 
-    assert _has_log(app, "split_method=time_weighted")
+    # IN-1888: the segments prove the run-out (slot 1 closed before slot 2 opened). Spoolman holds less (20.95 g)
+    # than slot 1's time share, so the share stands and the shares still sum to the slicer total.
+    assert _has_log(app, "split_method=runout_proved")
     # slot 1 share: 6003.6 / 29396.5 * 329.75 ≈ 67.3g
     assert abs(result[1][0] - 67.3) < 1.0, f"depleted share should be ~67.3g, got {result[1][0]}"
     # slot 2 share: remainder
@@ -661,13 +663,57 @@ def test_both_empty_finishing_tray_empty_just_now_is_charged_its_share_not_its_r
 
 # ── IN-1725 fix round 1: the decision is per finish; segment-order edge cases ──
 
+def _overlap(app):
+    """Overlapping last segments: the order proves nothing, so no proved run-out (IN-1888)."""
+    import datetime
+    now = datetime.datetime.utcnow()
+    app._tray_active_times = {1: [{"start": now - datetime.timedelta(seconds=4000), "end": now}],
+                              3: [{"start": now - datetime.timedelta(seconds=3000), "end": None}]}
+
+
+def test_proved_runout_empties_a_spool_spoolman_overrates():
+    """IN-1888 (live 12-19): slot 1 fed 11454 s and ran out, slot 2 finished in 1201 s; Spoolman held 132 g for
+    spool 141. Its time share is 117.11 g, but it ran out: charged the 132 g it held. Slot 2 gets its 12.28 g."""
+    import datetime
+    app = _make_app(state_map={"input_text.ams_slot_1_spool_id": "141", "input_text.ams_slot_2_spool_id": "146"})
+    app._trays_used = {1, 2}
+    app._spool_id_snapshot = {1: 141, 2: 146}
+    entity_1 = app._tray_entity_by_slot.get(1)
+    if entity_1:
+        app._state_map[entity_1] = "Empty"
+    now = datetime.datetime.utcnow()
+    app._tray_active_times = {
+        1: [{"start": now - datetime.timedelta(seconds=12655), "end": now - datetime.timedelta(seconds=1201)}],
+        2: [{"start": now - datetime.timedelta(seconds=1201), "end": now}],
+    }
+    out = app._detect_runout_split({2: (129.39, "3mf")}, {141: {"remaining_weight": 132.0, "id": 141}})
+    assert out[1] == (132.0, "runout_split_depleted")
+    assert abs(out[2][0] - 12.28) < 0.02 and out[2][1] == "runout_split"
+
+
+def test_unproved_runout_keeps_the_time_share():
+    """Overlapping segments prove no run-out order: the depleted share stays the time share, as before IN-1888."""
+    app = _make_app(state_map={"input_text.ams_slot_1_spool_id": "141", "input_text.ams_slot_2_spool_id": "146"})
+    app._trays_used = {1, 2}
+    app._spool_id_snapshot = {1: 141, 2: 146}
+    entity_1 = app._tray_entity_by_slot.get(1)
+    if entity_1:
+        app._state_map[entity_1] = "Empty"
+    _overlap(app)
+    app._tray_active_times[2] = app._tray_active_times.pop(3)
+    app._summarize_tray_times = lambda: {1: 1000.0, 2: 3000.0}
+    out = app._detect_runout_split({2: (100.0, "3mf")}, {141: {"remaining_weight": 132.0, "id": 141}})
+    assert out == {2: (75.0, "runout_split"), 1: (25.0, "runout_split_depleted")}
+
+
 def test_both_empty_decision_does_not_leak_into_the_next_print():
     app = _both_empty_app({1: (0, 28064), 3: (28064, 46028)})
     app._do_finish("finish")
     assert _written(app) == {97: 480.0, 98: 230.46}
     assert not hasattr(app, "_runout_exact_depleted")
     # Print 2, same instance: an ordinary runout split must be time-weighted as on main (1000 s of 4000 s),
-    # not charged slot 1's whole remaining as in print 1.
+    # not charged slot 1's whole remaining as in print 1. Its segments overlap, so they prove no order (IN-1888).
+    _overlap(app)
     app._summarize_tray_times = lambda: {1: 1000.0, 3: 3000.0}
     out = app._detect_runout_split({3: (100.0, "3mf")}, {})
     assert out == {3: (75.0, "runout_split"), 1: (25.0, "runout_split_depleted")}
@@ -681,6 +727,7 @@ def test_chain_that_skips_after_deciding_leaves_nothing_for_the_next_finish():
     assert matched == {} and exact == frozenset()
     assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=stale_3mf")
     assert not hasattr(app, "_runout_exact_depleted")
+    _overlap(app)
     out = app._detect_runout_split({3: (100.0, "3mf")}, {})
     assert out[1] == (25.0, "runout_split_depleted") or out[1][0] != 480.0
 
@@ -695,3 +742,31 @@ def test_both_empty_chain_fails_closed_on_missing_or_zero_length_segment(segment
     app._do_finish("finish")
     assert _has_log(app, "RUNOUT_CHAIN_SKIP reason=both_empty_order_unclear")
     assert _written(app) == {}
+
+
+def test_unproved_runout_split_still_catches_a_real_swap():
+    """Gate follow-up on #197: only a PROVED run-out skips swap detection. In a remaining-based split (no timing),
+    the finishing tray's tag changing mid-print is still a swap."""
+    app = _make_app(state_map={"input_text.ams_slot_3_spool_id": "65", "input_text.ams_slot_4_spool_id": "0"})
+    app._trays_used = {3, 4}
+    app._start_snapshot = {3: 839.0}
+    app._spool_id_snapshot = {3: 65, 4: 58}
+    app._start_tray_uuid = {3: "A" * 32}
+    app._job_key = "swap_in_unproved_split"
+    app.threemf_enabled = True
+    app._threemf_data = [{"index": 0, "used_g": 160.72, "color_hex": "161616", "material": "pla"}]
+    entity_4, entity_3 = app._tray_entity_by_slot.get(4), app._tray_entity_by_slot.get(3)
+    app._state_map[entity_4] = "Empty"
+    app._state_map[f"{entity_4}::tag_uid"] = "0000000000000000"
+    app._state_map[entity_3] = "loaded"
+    app._state_map[f"{entity_3}::tag_uid"] = "1122334455667788"
+    app._state_map[f"{entity_3}::tray_uuid"] = "B" * 32
+    app._state_map[f"{entity_3}::color"] = "#161616FF"
+    app._state_map[f"{entity_3}::type"] = "PLA"
+    app._spoolman_get_override = lambda path: (
+        {"remaining_weight": 100.0, "id": 58} if "58" in path else {"remaining_weight": 500.0})
+    app._use_remaining_override = {58: 0.0, 65: 0.0}
+    app._do_finish("finish")
+    assert _has_log(app, "RUNOUT_SPLIT_DETECTED")
+    assert _has_log(app, "split_method=remaining_based")
+    assert _has_log(app, "SPOOL_SWAP_DETECTED slot=3 signal=tray_uuid_mismatch")
