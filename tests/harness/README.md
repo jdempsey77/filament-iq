@@ -164,6 +164,15 @@ and the fix ref PASSES; the pre-fix mismatches are printed, so the output shows 
 `PYTHON` for the interpreter, `PROVE_VERBOSE=1` for the fix run's mismatches too. Old app code must still take the
 harness's app args: a ref from before an arg existed can give ERROR.
 
+A fix in print-ops (a `print_ops` scenario): set `PROVE_PRINT_OPS` to a print-ops checkout, and both refs are
+print-ops refs. Each ref's `ui/` is exported and given to the harness as `HARNESS_PRINT_OPS`; filament-iq's `apps/` are
+this checkout's for both runs. `PYTHON` must have print-ops' deps (requests, fastapi).
+
+```bash
+PROVE_PRINT_OPS=~/code/platform/print-ops PYTHON=<venv>/bin/python \
+    tests/harness/prove.sh 22_bot_bind_empty_tray_reply 202b122 11b0a18
+```
+
 **Rule (IN-1871): every print bug Jerry hits becomes a scenario first. A fix PR carries `prove.sh` output: FAIL at
 the commit before it, PASS with it.** A bug not fixed yet keeps its scenario as a strict `xfail` with its IN id.
 
