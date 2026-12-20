@@ -6,9 +6,9 @@
 #   tests/harness/prove.sh 19_nonrfid_swap_leftover_tray 23b8818 a0f0958
 #
 # The scenario's xfail block is ignored (--runxfail): the raw result at each ref is what counts. Exit 0 only when
-# the pre-fix ref fails and the fix ref passes; a skipped run is ERROR, never PASS. Each ref's apps/ is exported
-# with `git archive` into a new directory under ${TMPDIR:-/tmp}; nothing in the checkout changes. PROVE_VERBOSE=1
-# prints each run's mismatches.
+# the pre-fix ref fails and the fix ref passes; a skip or a crash is ERROR, never PASS or FAIL. Each ref's apps/ is
+# exported with `git archive` into a new directory under ${TMPDIR:-/tmp}; nothing in the checkout changes.
+# PROVE_VERBOSE=1 prints each run's mismatches.
 #
 # A fix in print-ops (the bot bind path, print_ops scenarios): PROVE_PRINT_OPS=<print-ops checkout> makes both refs
 # print-ops refs. Each ref's ui/ is exported and given to the harness as HARNESS_PRINT_OPS; filament-iq's apps/ are
@@ -54,7 +54,9 @@ run_at() {   # $1 = ref; prints PASS or FAIL; writes the run's output to $work/<
     if [ $rc -eq 0 ] && grep -Eq '(^| )1 passed' "$work/$sha.out" && ! grep -q 'skipped' "$work/$sha.out"; then
         echo "PASS"
     elif [ $rc -eq 0 ]; then echo "ERROR"
-    elif [ $rc -eq 1 ]; then echo "FAIL"
+    # FAIL only when the scenario ran and the harness check found mismatches: a crash or an import error at the ref
+    # also exits 1, and counted as FAIL at the pre-fix ref it would print a false PROVEN, so it is ERROR.
+    elif [ $rc -eq 1 ] && grep -Fq "AssertionError: $id (" "$work/$sha.out"; then echo "FAIL"
     else echo "ERROR"; fi
 }
 
