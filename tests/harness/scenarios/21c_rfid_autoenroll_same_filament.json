@@ -1,0 +1,67 @@
+{
+ "id": "21c_rfid_autoenroll_same_filament",
+ "title": "A new RFID tag still auto-enrolls an unenrolled spool of the same Bambu filament (control for 21)",
+ "notes": "The control for 21 (IN-1876). Same new Bambu PLA Basic Black tag (filament id GFA00) in slot 2, but the only unenrolled black PLA is spool 78, which IS Bambu PLA Basic Black (external_id GFA00). The fix must not stop this: reconcile auto-enrolls the tag into 78 (lot_nr = the tray uuid), moves it to AMS1_Slot2 and binds the slot, as before.",
+ "reconcile": true,
+ "spools": [
+  {
+   "spool_id": 78,
+   "material": "PLA",
+   "color": "000000",
+   "filament_db_id": 178,
+   "name": "Bambu PLA Basic Black",
+   "external_id": "GFA00",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 2,
+   "state": "Bambu PLA Basic",
+   "attributes": {
+    "empty": false,
+    "exists": true,
+    "tag_uid": "A1B2C3D4E5F60708",
+    "tray_uuid": "0123456789ABCDEF0123456789ABCDEF",
+    "filament_id": "GFA00",
+    "type": "PLA",
+    "color": "#000000FF",
+    "name": "Bambu PLA Basic",
+    "remain": 100,
+    "tray_weight": 1000
+   }
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "helpers": {
+   "2": {
+    "spool_id": "78"
+   }
+  },
+  "location": {
+   "78": "AMS1_Slot2"
+  },
+  "no_write": {
+   "78": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "logs_present": [
+   "RFID_AUTO_ENROLLED slot=2 spool_id=78"
+  ],
+  "logs_absent": [
+   "RFID_SIG_CANDIDATE_SKIPPED"
+  ],
+  "alerts_allowed": [
+   "rfid",
+   "slot 2"
+  ]
+ }
+}

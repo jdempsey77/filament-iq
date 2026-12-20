@@ -196,6 +196,8 @@ def _is_bambu_vendor(spool: dict) -> bool:
 
 
 _USER_PRESET_ID = re.compile(r"P[0-9A-F]{7}")
+# IN-1876: a Bambu filament id (the product an RFID tag names, and the external_id Spoolman keeps for it): GFA00
+_BAMBU_FILAMENT_ID = re.compile(r"G[A-Z]{2}[0-9]{2}")
 
 
 def is_generic_filament_id(filament_id: str) -> bool:
@@ -2901,7 +2903,8 @@ class AmsRfidReconcile(FilamentIQBase):
                         # 1) Candidates from lot_nr index (already enrolled with this sig)
                         sig_candidate_ids = list(set(lotnr_to_spools.get(lot_identity_key(lot_sig), [])))
                         # 2) Unenrolled spools: same search as non-RFID path
-                        unenrolled_ids = self._unenrolled_candidates_for_tray(tray_meta, spools, slot)
+                        unenrolled_ids = self._unenrolled_candidates_for_tray(tray_meta, spools, slot,
+                                                                               rfid_tray=True)
                         all_sig_ids = list(set(sig_candidate_ids) | set(unenrolled_ids))
                         candidate_spool_dicts = []
                         for cid in all_sig_ids:
@@ -4175,10 +4178,14 @@ class AmsRfidReconcile(FilamentIQBase):
             spool_hex = spool_hex[:6]
         return bool(tray_type_norm and spool_mat and tray_type_norm == spool_mat and tray_hex == spool_hex)
 
-    def _unenrolled_candidates_for_tray(self, tray_meta, spools, slot):
+    def _unenrolled_candidates_for_tray(self, tray_meta, spools, slot, rfid_tray=False):
         """Spools with no lot_nr that match tray material + color_hex. Excludes spools in other AMS slots.
         Same logic as RFID sig fallback unenrolled search; used by non-RFID and RFID paths.
-        When color_hex missing but filament_id present and non-generic, narrows to filament_id match."""
+        When color_hex missing but filament_id present and non-generic, narrows to filament_id match.
+        IN-1876, rfid_tray: an RFID tag names the exact Bambu product (filament_id GFA00), so a spool whose external_id
+        is a different Bambu filament id (GFA01) is not this spool, even with the same material and colour. Only when
+        both are specific Bambu ids (a generic ...99 names no product): a spool with no external_id, or another kind of id, matches as before. A non-RFID tray's
+        filament_id is only what was last set on it (a Studio preset, a generic), so it never narrows here."""
         tray_type_norm = self._normalize_material(tray_meta.get("type", ""))
         tray_hex = (str(tray_meta.get("color_hex") or "").strip().replace("#", "").lower())
         if len(tray_hex) == 8:
@@ -4214,6 +4221,12 @@ class AmsRfidReconcile(FilamentIQBase):
                 continue
             # When color missing, require filament_id match to avoid over-broad material-only matching
             if use_fid_filter and spool_fid.upper() != tray_fid.upper():
+                continue
+            if (rfid_tray and _BAMBU_FILAMENT_ID.fullmatch(tray_fid.upper()) and not is_generic_filament_id(tray_fid)
+                    and _BAMBU_FILAMENT_ID.fullmatch(spool_fid.upper()) and not is_generic_filament_id(spool_fid)
+                    and spool_fid.upper() != tray_fid.upper()):
+                self.log(f"RFID_SIG_CANDIDATE_SKIPPED slot={slot} spool_id={spool.get('id')} tray_filament_id={tray_fid} "
+                         f"spool_external_id={spool_fid}: a different Bambu filament", level="INFO")
                 continue
             sid = self._safe_int(spool.get("id"), 0)
             if sid > 0:
