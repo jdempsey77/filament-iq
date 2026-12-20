@@ -1,7 +1,7 @@
 {
  "id": "23_runout_autoswitch_card_info",
  "title": "An AMS run-out auto-switch shows on the print card as info, not a problem, and charges both spools (seed 4)",
- "notes": "Seed 4 of IN-1871 (runner #2321, print-ops #364). Spool 30 in slot 3 runs out 30% into the print and the AMS switches to spool 31 in slot 4 (same filament): the printer raises print_error with its own text 'AMS A Slot 3 filament has run out and automatically switched to the slot with the same filament'. Live, the print card showed 'The printer reports a problem' for this, a normal event the printer handled itself. Correct (#364): a neutral info notice, 'Switched to the backup spool', naming slot 3 and the slot now feeding (4); after the print ends, no problem. Filament IQ side as in 06: spool 30 charged its 30 g and emptied, spool 31 its own 70 g.",
+ "notes": "Seed 4 of IN-1871 (runner #2321, print-ops #364). Spool 30 in slot 3 runs out 30% into the print and the AMS switches to spool 31 in slot 4 (same filament): the printer raises print_error with its own text 'AMS A Slot 3 filament has run out and automatically switched to the slot with the same filament'. Live, the print card showed 'The printer reports a problem' for this, a normal event the printer handled itself. Correct (#364): a neutral info notice, 'Switched to the backup spool', naming slot 3 and the slot now feeding (4); after the print ends, no problem. Filament IQ side as in 06: spool 30 charged its 30 g and emptied, spool 31 its own 70 g. Fixed by print-ops #365 (runner #2329, merged 12-20).",
  "print_ops": true,
  "slots": [
   {
@@ -134,8 +134,6 @@
    }
   ]
  },
- "xfail": {
-  "reason": "print-ops main shows an auto-switch as 'The printer reports a problem' (the fix is runner #2329, superseding print-ops #364)",
-  "in": "IN-1871"
- }
+ "reconcile": true,
+ "ops_bot": true
 }

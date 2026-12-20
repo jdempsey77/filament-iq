@@ -63,5 +63,7 @@
   "logs_present": [
    "RFID_SIG_CANDIDATE_SKIPPED slot=2 spool_id=77 tray_filament_id=GFA00 spool_external_id=GFA01"
   ]
- }
+ },
+ "print_ops": true,
+ "ops_bot": true
 }

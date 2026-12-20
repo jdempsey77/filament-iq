@@ -1,7 +1,7 @@
 {
  "id": "22_bot_bind_empty_tray_reply",
  "title": "Bot bind on a tray that still reads empty says what the printer reports and what to do (seed 6, IN-1862)",
- "notes": "Seed 6 of IN-1871 (IN-1862, live 12-19). Jerry put a spool in slot 3 but the AMS hadn't grabbed it, so the tray still read empty, and asked the bot to bind spool 80. The old refusal ('still reads empty. Wait a few seconds after loading, then try again.') sent him to wait for something that wasn't going to happen. Correct (print-ops #363): refused before anything is sent, saying the printer still shows the slot as empty and to push the filament in until the AMS grabs it. Reconcile is off: print-ops' own answer is what is tested. Fixed by print-ops #363 (merged 12-20).",
+ "notes": "Seed 6 of IN-1871 (IN-1862, live 12-19). Jerry put a spool in slot 3 but the AMS hadn't grabbed it, so the tray still read empty, and asked the bot to bind spool 80. The old refusal ('still reads empty. Wait a few seconds after loading, then try again.') sent him to wait for something that wasn't going to happen. Correct (print-ops #363): refused before anything is sent, saying the printer still shows the slot as empty and to push the filament in until the AMS grabs it. The AMS has not sensed a spool, so the patched tray reads exists: false (exists: true would mean a spool is in but untyped: scenario 25b, which binds). Reconcile is off: print-ops' own answer is what is tested. Fixed by print-ops #363 (merged 12-20).",
  "print_ops": true,
  "spools": [
   {
@@ -24,15 +24,14 @@
    "state": "Empty",
    "attributes": {
     "empty": true,
-    "exists": true,
+    "exists": false,
     "remain": 0
    }
   },
   {
    "t": 120,
-   "event": "bot_bind",
-   "slot": 3,
-   "spool_id": 80
+   "event": "ops_bot_say",
+   "say": "bind spool 80 to slot 3"
   }
  ],
  "expect": {
@@ -52,5 +51,7 @@
    ]
   },
   "alerts": []
- }
+ },
+ "reconcile": true,
+ "ops_bot": true
 }

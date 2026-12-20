@@ -63,5 +63,7 @@
    "rfid",
    "slot 2"
   ]
- }
+ },
+ "print_ops": true,
+ "ops_bot": true
 }

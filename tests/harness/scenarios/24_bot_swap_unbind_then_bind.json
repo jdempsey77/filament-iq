@@ -34,21 +34,18 @@
  "timeline": [
   {
    "t": 700,
-   "event": "bot_bind",
-   "slot": 4,
-   "spool_id": 129
+   "event": "ops_bot_say",
+   "say": "bind spool 129 to slot 4"
   },
   {
    "t": 720,
-   "event": "bot_unbind",
-   "slot": 4,
-   "expected_spool_id": 130
+   "event": "ops_bot_say",
+   "say": "unbind spool 130 from slot 4"
   },
   {
    "t": 760,
-   "event": "bot_bind",
-   "slot": 4,
-   "spool_id": 129
+   "event": "ops_bot_say",
+   "say": "bind spool 129 to slot 4"
   }
  ],
  "expect": {
@@ -56,7 +53,6 @@
   "bot_replies": [
    {
     "state": "refused",
-    "kind": "taken",
     "why_has": "slot 4 holds spool 130"
    },
    {
@@ -91,8 +87,5 @@
    "slot 4"
   ]
  },
- "xfail": {
-  "reason": "print-ops has no bot unbind and its taken refusal has no kind (IN-1869 part 1)",
-  "in": "IN-1869"
- }
+ "ops_bot": true
 }

@@ -20,6 +20,7 @@ Fake data only: 192.0.2.x URLs, a key built at runtime.
 from __future__ import annotations
 
 import json as _json
+import io
 import os
 import secrets
 import sys
@@ -58,6 +59,27 @@ def available():
 
 
 _MODS = None
+OPS_BOT_ENV = "HARNESS_OPS_BOT"    # an ops-bot checkout or exported tree with opsbot/ (IN-1869 part 2)
+_BOT = None
+
+
+def _load_ops_bot():
+    """ops-bot's service, http, writes and config, imported once per process; None without HARNESS_OPS_BOT."""
+    global _BOT
+    if _BOT is not None:
+        return _BOT
+    root = os.environ.get(OPS_BOT_ENV, "").strip()
+    if not root or not os.path.isfile(os.path.join(root, "opsbot", "service.py")):
+        return None
+    root = os.path.abspath(root)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import importlib
+    service, http, writes, config = (importlib.import_module(f"opsbot.{m}")
+                                     for m in ("service", "http", "writes", "config"))
+    _BOT = types.SimpleNamespace(handle=service.handle, HttpError=http.HttpError, writes=writes,
+                                 Settings=config.Settings)
+    return _BOT
 _TOKEN = "harness-" + secrets.token_hex(8)    # built at runtime: never a literal token in the repo
 
 
@@ -123,6 +145,7 @@ class PrintOpsWorld:
         mp.setenv("PRINT_OPS_BOT_KEY_FILE", key_file)
         mp.setenv("PRINT_OPS_SLOT_BIND_ENABLED", "1")
         mp.setenv("PRINT_OPS_BOT_BIND_ENABLED", "1")
+        mp.setenv("PRINT_OPS_BOT_UNBIND_ENABLED", "1")   # IN-1869 part 1 (bot unbind, runner #2334)
         mp.setattr(m.printer, "HA_URL", HA_URL)
         mp.setattr(m.spoolman, "SPOOLMAN_URL", fh.SPOOLMAN_URL)
         if hasattr(m.control, "DATA_DIR"):
@@ -222,6 +245,43 @@ class PrintOpsWorld:
                    "content-type": "application/json", "content-length": str(len(raw))}
         code, body = fn(headers, PEER, str(slot), raw)
         return {"code": code, **body}
+
+    def ops_bot_say(self, sentence):
+        """IN-1869 part 2: Jerry types `sentence` to ops-bot. ops-bot's real code (HARNESS_OPS_BOT = an ops-bot tree
+        with opsbot/) runs, and its HTTP calls to print-ops go to print-ops' real handlers, as server.py hands them
+        over: GET /api/bot/slots/options -> bot_options.handle, POST .../bind -> bot_bind.handle, POST .../unbind ->
+        bot_bind.handle_unbind. A non-2xx answer reaches ops-bot as its HttpError, as over HTTP."""
+        bot = _load_ops_bot()
+        if bot is None:
+            return {"code": 0, "state": "missing", "why": f"no ops-bot tree with opsbot/ in {OPS_BOT_ENV}"}
+        import importlib
+        options = importlib.import_module("bot_options")
+        base = "http://print-ops.invalid/print-shop"
+
+        def fetch(method, url, body=None, timeout=5, headers=None):
+            if not url.startswith(base + "/api/bot/slots/"):
+                raise bot.HttpError(404, "")       # the model and anything else: not part of this world
+            raw = _json.dumps(body).encode() if body is not None else b""
+            hdrs = {"host": self.m.bot_auth.LOOPBACK_HOST, "content-type": "application/json",
+                    "content-length": str(len(raw)), **{k.lower(): v for k, v in (headers or {}).items()}}
+            rest = url[len(base + "/api/bot/slots/"):]
+            if method == "GET" and rest == "options":
+                code, out = options.handle(hdrs, PEER)
+            elif method == "POST" and rest.endswith("/unbind"):
+                code, out = self.m.bot_bind.handle_unbind(hdrs, PEER, rest[:-len("/unbind")], raw)
+            elif method == "POST" and rest.endswith("/bind"):
+                code, out = self.m.bot_bind.handle(hdrs, PEER, rest[:-len("/bind")], raw)
+            else:
+                raise bot.HttpError(404, "")
+            if code >= 300:
+                raise bot.HttpError(code, _json.dumps(out))
+            return out
+
+        bot.writes.reset_limit()
+        settings = bot.Settings(print_url=base, model_url="http://model.invalid")
+        out = bot.handle(sentence, settings, fetch, io.StringIO(), key_reader=lambda: self.bot_key,
+                         clock=lambda: self.h.clock.now)
+        return {"code": 200, "state": out.get("status"), "why": out.get("reply"), "action": out.get("action")}
 
     def print_card(self):
         """The Printer tab's print card, as GET /api/printer builds it: printer.fetch_states() through the fake HA,

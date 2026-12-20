@@ -106,5 +106,6 @@
  },
  "reconcile": true,
  "print_ops": true,
- "settle_s": 900
+ "settle_s": 900,
+ "ops_bot": true
 }

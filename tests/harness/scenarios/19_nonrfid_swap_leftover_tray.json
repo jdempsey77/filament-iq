@@ -5,23 +5,92 @@
  "reconcile": true,
  "settle_s": 700,
  "spools": [
-  {"spool_id": 130, "material": "PLA", "color": "D02020", "filament_db_id": 230, "name": "Fake PLA Red", "spoolman_remaining_g": 900, "location": "Shelf", "lot_nr": ""}
+  {
+   "spool_id": 130,
+   "material": "PLA",
+   "color": "D02020",
+   "filament_db_id": 230,
+   "name": "Fake PLA Red",
+   "spoolman_remaining_g": 900,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
  ],
  "slots": [
-  {"slot": 4, "spool_id": 152, "rfid": false, "material": "PLA", "color": "C5C912", "filament_id": "Pa702881", "filament_db_id": 252, "name": "Fake PLA Yellow", "spoolman_remaining_g": 420, "lot_nr": ""}
+  {
+   "slot": 4,
+   "spool_id": 152,
+   "rfid": false,
+   "material": "PLA",
+   "color": "C5C912",
+   "filament_id": "Pa702881",
+   "filament_db_id": 252,
+   "name": "Fake PLA Yellow",
+   "spoolman_remaining_g": 420,
+   "lot_nr": ""
+  }
  ],
  "timeline": [
-  {"t": 0, "event": "remove", "slot": 4},
-  {"t": 60, "event": "load", "slot": 4},
-  {"t": 700, "event": "bind", "slot": 4, "spool_id": 130}
+  {
+   "t": 0,
+   "event": "remove",
+   "slot": 4
+  },
+  {
+   "t": 60,
+   "event": "load",
+   "slot": 4
+  },
+  {
+   "t": 700,
+   "event": "bind",
+   "slot": 4,
+   "spool_id": 130
+  }
  ],
  "expect": {
   "charged": {},
-  "bind_results": [{"action": "bind", "outcome": "ok", "spool_id": 130}],
-  "helpers": {"4": {"spool_id": "130", "expected_spool_id": "130"}},
-  "location": {"130": "AMS1_Slot4", "152": "Shelf"},
-  "tray": {"4": {"color": "#D02020FF", "type": "PLA"}},
-  "no_write": {"152": ["use", "remaining", "archived", "lot_nr"], "130": ["use", "remaining", "archived"]},
-  "alerts_allowed": ["bind", "slot 4"]
- }
+  "bind_results": [
+   {
+    "action": "bind",
+    "outcome": "ok",
+    "spool_id": 130
+   }
+  ],
+  "helpers": {
+   "4": {
+    "spool_id": "130",
+    "expected_spool_id": "130"
+   }
+  },
+  "location": {
+   "130": "AMS1_Slot4",
+   "152": "Shelf"
+  },
+  "tray": {
+   "4": {
+    "color": "#D02020FF",
+    "type": "PLA"
+   }
+  },
+  "no_write": {
+   "152": [
+    "use",
+    "remaining",
+    "archived",
+    "lot_nr"
+   ],
+   "130": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 4"
+  ]
+ },
+ "print_ops": true,
+ "ops_bot": true
 }

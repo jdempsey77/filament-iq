@@ -74,5 +74,7 @@
    "initializing",
    "AppDaemon state missing"
   ]
- }
+ },
+ "print_ops": true,
+ "ops_bot": true
 }

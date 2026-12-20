@@ -1,0 +1,84 @@
+{
+ "id": "24b_ops_bot_replace_slot",
+ "title": "Swapping a non-RFID spool by the bot, as Jerry types it: 'replace slot 4 with spool 129' (seed 2, IN-1869 part 2)",
+ "notes": "Seed 2 end to end (IN-1869 part 2). Same swap as 24, but through ops-bot's real code: Jerry types 'bind spool 129 to slot 4', ops-bot relays print-ops' taken refusal and offers the replace; Jerry types 'replace slot 4 with spool 129'. ops-bot reads the slot list (print-ops' bot_options), unbinds 130 with expected_spool_id 130, then binds 129. After it: slot 4 holds 129 at AMS1_Slot4. Needs HARNESS_PRINT_OPS (print-ops with #366) and HARNESS_OPS_BOT.",
+ "reconcile": true,
+ "print_ops": true,
+ "settle_s": 900,
+ "spools": [
+  {
+   "spool_id": 129,
+   "material": "PLA",
+   "color": "2050D0",
+   "filament_db_id": 229,
+   "name": "Fake PLA Blue",
+   "spoolman_remaining_g": 800,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "slots": [
+  {
+   "slot": 4,
+   "spool_id": 130,
+   "rfid": false,
+   "material": "PLA",
+   "color": "D02020",
+   "filament_id": "Pa702881",
+   "filament_db_id": 230,
+   "name": "Fake PLA Red",
+   "spoolman_remaining_g": 900,
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 700,
+   "event": "ops_bot_say",
+   "say": "bind spool 129 to slot 4"
+  },
+  {
+   "t": 720,
+   "event": "ops_bot_say",
+   "say": "replace slot 4 with spool 129"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [
+   {
+    "state": "refused",
+    "why_has": "say: replace slot 4 with spool 129"
+   },
+   {
+    "state": "ok",
+    "why_has": "replaced spool 130 with spool 129 in slot 4"
+   }
+  ],
+  "helpers": {
+   "4": {
+    "spool_id": "129"
+   }
+  },
+  "location": {
+   "129": "AMS1_Slot4"
+  },
+  "no_write": {
+   "129": [
+    "use",
+    "remaining",
+    "archived"
+   ],
+   "130": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 4"
+  ]
+ },
+ "ops_bot": true
+}

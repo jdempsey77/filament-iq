@@ -22,7 +22,7 @@ import printops_world  # noqa: E402
 _SCENARIOS = sorted(glob.glob(os.path.join(_HARNESS, "scenarios", "*.json")))
 _EVENTS = {"print_start", "active_slot", "rfid", "progress", "runout", "offline", "online", "pause", "resume", "idle",
            "end", "restart", "tray", "remove", "load", "bind", "unbind", "ha_restart",
-           "bot_bind", "bot_unbind", "printer_error", "print_card", "printer_integration"}  # IN-1871: from load on
+           "bot_bind", "bot_unbind", "printer_error", "print_card", "ops_bot_say", "printer_integration"}  # IN-1871: from load on
 
 
 def _load(path):
@@ -54,6 +54,13 @@ def test_scenario_files_are_valid():
         assert isinstance(sc.get("reconcile", False), bool), path
         for ev in sc["timeline"]:
             assert ev["event"] in _EVENTS, f"{path}: unknown event {ev['event']!r}"
+        # gate on #194: an ops-bot sentence without "ops_bot": true runs nothing and answers 'missing', which a strict
+        # xfail could hide; a bot_bind / bot_unbind / print_card needs "print_ops": true the same way
+        events = {ev["event"] for ev in sc["timeline"]}
+        if "ops_bot_say" in events:
+            assert sc.get("ops_bot") is True, f"{path}: ops_bot_say needs \"ops_bot\": true"
+        if events & {"bot_bind", "bot_unbind", "print_card", "ops_bot_say"}:
+            assert sc.get("print_ops") is True, f"{path}: a print-ops event needs \"print_ops\": true"
         for sid, kinds in (sc["expect"].get("no_write") or {}).items():
             assert kinds and set(kinds) <= set(fiq_harness.NO_WRITE_KINDS), f"{path}: no_write {sid}: {kinds}"
     # IN-1804: the IN-1800 cases, each guarding the spool it must not harm with a "should NOT write" assertion
@@ -64,11 +71,43 @@ def test_scenario_files_are_valid():
         assert by_id[sid].get("reconcile") is True and by_id[sid]["expect"].get("no_write"), sid
 
 
+# Events that talk to print-ops or ops-bot: a scenario with one of them needs those repos to mean anything.
+_WORLD_EVENTS = {"bot_bind", "bot_unbind", "ops_bot_say", "print_card"}
+
+
+def _runnable(sc):
+    """-> (scenario to run, skip reason or ""). IN-1871 rule 12-19 23:49: only the full chain (HARNESS_PRINT_OPS and
+    HARNESS_OPS_BOT set) is a proof. Without them, a scenario that never talks to print-ops or ops-bot still runs
+    Filament IQ's side (a unit test, so filament-iq's own CI keeps its coverage); one that does is skipped. A
+    HARNESS_OPS_BOT path with no opsbot/ counts as missing, never as the scenario's expected failure (IN-1889)."""
+    need_po = sc.get("print_ops") and not printops_world.available()
+    need_bot = sc.get("ops_bot") and printops_world._load_ops_bot() is None
+    if not (need_po or need_bot):
+        return sc, ""
+    if any(ev.get("event") in _WORLD_EVENTS for ev in sc.get("timeline", [])):
+        why = ("needs print-ops: set HARNESS_PRINT_OPS to a print-ops checkout (IN-1871)" if need_po else
+               "needs ops-bot: set HARNESS_OPS_BOT to an ops-bot checkout with opsbot/ (IN-1869 part 2)")
+        return sc, why
+    return {k: v for k, v in sc.items() if k not in ("print_ops", "ops_bot")}, ""
+
+
+def test_world_free_scenarios_run_without_the_other_repos(monkeypatch, tmp_path):
+    monkeypatch.delenv(printops_world.ENV, raising=False)
+    monkeypatch.delenv(printops_world.OPS_BOT_ENV, raising=False)
+    monkeypatch.setattr(printops_world, "_BOT", None)
+    quiet = {"print_ops": True, "ops_bot": True, "timeline": [{"t": 0, "event": "ha_restart"}]}
+    talks = {"print_ops": True, "ops_bot": True, "timeline": [{"t": 0, "event": "ops_bot_say", "say": "x"}]}
+    assert _runnable(quiet) == ({"timeline": quiet["timeline"]}, "")
+    assert "needs" in _runnable(talks)[1]
+    monkeypatch.setenv(printops_world.OPS_BOT_ENV, str(tmp_path))          # set, but no opsbot/ in it (IN-1889)
+    assert "needs" in _runnable({"ops_bot": True, "timeline": talks["timeline"]})[1]
+
+
 @pytest.mark.parametrize("path", _params())
 def test_consumption_scenario(path, tmp_path, monkeypatch):
-    sc = _load(path)
-    if sc.get("print_ops") and not printops_world.available():
-        pytest.skip("needs print-ops: set HARNESS_PRINT_OPS to a print-ops checkout (IN-1871)")
+    sc, missing = _runnable(_load(path))
+    if missing:
+        pytest.skip(missing)
     h = fiq_harness.Harness(sc, tmp_path)
     res = h.run(monkeypatch)
     bad = fiq_harness.check(sc, res)
