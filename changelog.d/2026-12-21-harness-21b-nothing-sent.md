@@ -1,0 +1,1 @@
+- harness: scenario 21b also expects `bind_results: []`, so it proves print-ops refuses a wrong-filament bot bind before anything is sent. Before this it passed with print-ops still sending, because Filament IQ's reconcile refuses the same bind with both ids in its words (IN-1877).
