@@ -160,7 +160,7 @@ skipped, so filament-iq's own CI is unchanged until slice 3.
   `{"problem": null}` for no problem shown.
 - A shelf spool may carry `external_id` (Spoolman's filament external_id; live it's the Bambu id, e.g. GFA00).
 - Trays carry the attributes HA's Bambu sensor really has (`filament_id`, `exists`, ...). No invented ones: 21b exists
-  because print-ops reads `tray_info_idx`, which the real sensor doesn't have.
+  because print-ops read `tray_info_idx`, which the real sensor doesn't have (fixed in print-ops#369).
 
 ### Proving a scenario against real commits (`prove.sh`)
 
