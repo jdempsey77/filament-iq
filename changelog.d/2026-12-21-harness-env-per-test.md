@@ -1,0 +1,1 @@
+- harness: print-ops' env (HA URL, token, entity prefix, data dir) is set only while its modules import, then put back, and set per test through monkeypatch, so it no longer leaks into later tests; the print-ops clock fakes localtime/gmtime/strftime/ctime too (IN-1878).
