@@ -223,3 +223,52 @@ def test_printer_error_replaces_its_attributes(tmp_path):
     h._ev_printer_error({"on": False})
     assert h.ha.entities[eid]["state"] == "off"
     assert h.ha.entities[eid]["attributes"] == {}
+
+
+def test_the_print_ops_import_env_does_not_leak_into_later_tests(tmp_path, monkeypatch):
+    """IN-1878: printops_world._load used to leave HOME_ASSISTANT_TOKEN, PRINTER_ENTITY_PREFIX and PRINT_OPS_DATA_DIR
+    in os.environ for the rest of the run. Stub ui modules (no print-ops checkout needed) record what they saw."""
+    ui = tmp_path / "po" / "ui"
+    ui.mkdir(parents=True)
+    seen = tmp_path / "seen.json"
+    for m in printops_world.MODULES:
+        (ui / f"{m}.py").write_text(
+            "import json, os\n"
+            f"if {m!r} == 'printer':\n"
+            f"    open({str(seen)!r}, 'w').write(json.dumps({{k: os.environ.get(k) for k in "
+            "('HOME_ASSISTANT_URL', 'HOME_ASSISTANT_TOKEN', 'PRINTER_ENTITY_PREFIX', 'PRINT_OPS_DATA_DIR')}))\n")
+    monkeypatch.setenv(printops_world.ENV, str(tmp_path / "po"))
+    monkeypatch.setattr(printops_world, "_MODS", None)
+    for k in ("HOME_ASSISTANT_TOKEN", "PRINTER_ENTITY_PREFIX", "PRINT_OPS_DATA_DIR"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HOME_ASSISTANT_URL", "http://192.0.2.99:1")      # someone else's value is put back
+    for m in printops_world.MODULES:
+        monkeypatch.delitem(sys.modules, m, raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    try:
+        printops_world._load(tmp_path)
+        got = json.loads(seen.read_text())
+        assert got["HOME_ASSISTANT_URL"] == printops_world.HA_URL           # the import saw the world's env
+        assert got["HOME_ASSISTANT_TOKEN"].startswith("harness-")
+        assert got["PRINT_OPS_DATA_DIR"].startswith(str(tmp_path))
+        for k in ("HOME_ASSISTANT_TOKEN", "PRINTER_ENTITY_PREFIX", "PRINT_OPS_DATA_DIR"):
+            assert k not in os.environ, k                                   # and it is gone after
+        assert os.environ["HOME_ASSISTANT_URL"] == "http://192.0.2.99:1"
+    finally:
+        for m in printops_world.MODULES:
+            sys.modules.pop(m, None)
+
+
+def test_the_print_ops_clock_fakes_the_wall_clock_readers():
+    """IN-1878: _FakeTimeMod passed localtime / gmtime / strftime / ctime to the real clock."""
+    import time as _t
+
+    w = type("W", (), {})()
+    w.h = type("H", (), {})()
+    w.h.clock = type("C", (), {"now": 86400.0 * 365})()
+    ft = printops_world._FakeTimeMod(w)
+    assert ft.gmtime() == _t.gmtime(86400.0 * 365)
+    assert ft.localtime() == _t.localtime(86400.0 * 365)
+    assert ft.strftime("%Y") == _t.strftime("%Y", _t.localtime(86400.0 * 365))
+    assert ft.ctime() == _t.ctime(86400.0 * 365)
+    assert ft.gmtime(0) == _t.gmtime(0)

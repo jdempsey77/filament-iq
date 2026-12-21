@@ -83,20 +83,34 @@ def _load_ops_bot():
 _TOKEN = "harness-" + secrets.token_hex(8)    # built at runtime: never a literal token in the repo
 
 
+def _world_env(tmpdir) -> dict:
+    """The env print-ops runs with in the harness. Fake values only (192.0.2.x, a token built at runtime)."""
+    return {"HOME_ASSISTANT_URL": HA_URL, "HOME_ASSISTANT_TOKEN": _TOKEN, "PRINTER_ENTITY_PREFIX": fh.PREFIX,
+            "PRINT_OPS_DATA_DIR": os.path.join(str(tmpdir), "print-ops-data")}
+
+
 def _load(tmpdir):
-    """Import print-ops' ui modules (once per process). Env first: some modules read it at import."""
+    """Import print-ops' ui modules (once per process). Some modules read the env at import, so it is set for the
+    import only and put back after (IN-1878): each test sets it again through monkeypatch (PrintOpsWorld._patch),
+    so nothing leaks into later tests."""
     global _MODS
     if _MODS is not None:
         return _MODS
     ui = ui_dir()
-    os.environ.setdefault("HOME_ASSISTANT_URL", HA_URL)
-    os.environ["HOME_ASSISTANT_TOKEN"] = _TOKEN
-    os.environ["PRINTER_ENTITY_PREFIX"] = fh.PREFIX
-    os.environ.setdefault("PRINT_OPS_DATA_DIR", os.path.join(str(tmpdir), "print-ops-data"))
-    if ui not in sys.path:
-        sys.path.insert(0, ui)
-    import importlib
-    _MODS = types.SimpleNamespace(**{m: importlib.import_module(m) for m in MODULES})
+    env = _world_env(tmpdir)
+    before = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        if ui not in sys.path:
+            sys.path.insert(0, ui)
+        import importlib
+        _MODS = types.SimpleNamespace(**{m: importlib.import_module(m) for m in MODULES})
+    finally:
+        for k, v in before.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     return _MODS
 
 
@@ -115,6 +129,23 @@ class _FakeTimeMod(types.ModuleType):
 
     def monotonic(self):
         return self._w.h.clock.now
+
+    # IN-1878: the wall-clock readers read the harness clock too, never the real one
+    def localtime(self, secs=None):
+        import time as _t
+        return _t.localtime(self.time() if secs is None else secs)
+
+    def gmtime(self, secs=None):
+        import time as _t
+        return _t.gmtime(self.time() if secs is None else secs)
+
+    def strftime(self, fmt, t=None):
+        import time as _t
+        return _t.strftime(fmt, self.localtime() if t is None else t)
+
+    def ctime(self, secs=None):
+        import time as _t
+        return _t.ctime(self.time() if secs is None else secs)
 
     def __getattr__(self, name):
         import time as _t
@@ -142,6 +173,8 @@ class PrintOpsWorld:
             fh_.write(key + "\n")
         os.chmod(key_file, 0o600)
         self.bot_key = key
+        for k, v in dict(_world_env(self.tmp), PRINT_OPS_DATA_DIR=data).items():   # per test (IN-1878)
+            mp.setenv(k, v)
         mp.setenv("PRINT_OPS_BOT_KEY_FILE", key_file)
         mp.setenv("PRINT_OPS_SLOT_BIND_ENABLED", "1")
         mp.setenv("PRINT_OPS_BOT_BIND_ENABLED", "1")
