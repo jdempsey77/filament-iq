@@ -20,11 +20,11 @@ if [ -z "${SPOOL_ID}" ] || [ "${SPOOL_ID}" = "0" ]; then
 fi
 
 # SPOOLMAN_URL: environment first, then the monitor config (monitor-config.conf is the
-# live name; monitor-config.env is the legacy name), then the same default monitor.py
-# uses. The monitor launches this script without passing SPOOLMAN_URL and the live
-# config has no such key, so without a default every label print failed before
-# reaching Spoolman. Only that one key is read (not `source`d): the config also
-# holds AMS_SLOTS etc.
+# live name; monitor-config.env is the legacy name). The monitor launches this script
+# without passing SPOOLMAN_URL, so the live config must hold the key. There is no
+# built-in default: this repo is public and carries no real address (IN-1831). Set
+# nowhere = stop before any request and say what to set. Only that one key is read
+# (not `source`d): the config also holds AMS_SLOTS etc.
 if [ -z "${SPOOLMAN_URL:-}" ]; then
     for cfg in "${HOME}/.config/filament_iq/monitor-config.conf" \
                "${HOME}/.config/filament_iq/monitor-config.env"; do
@@ -34,7 +34,10 @@ if [ -z "${SPOOLMAN_URL:-}" ]; then
         fi
     done
 fi
-SPOOLMAN_URL="${SPOOLMAN_URL:-http://192.168.4.124:7912}"
+if [ -z "${SPOOLMAN_URL:-}" ]; then
+    echo "Error: SPOOLMAN_URL is not set: add SPOOLMAN_URL=http://YOUR_SPOOLMAN_IP:7912 to ~/.config/filament_iq/monitor-config.conf" >&2
+    exit 1
+fi
 SPOOLMAN_URL="${SPOOLMAN_URL%/}"
 
 SPOOL_JSON_FILE=$(mktemp /tmp/niimbot_spool_XXXXXX.json)

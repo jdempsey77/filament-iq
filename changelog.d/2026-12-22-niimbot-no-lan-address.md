@@ -1,0 +1,1 @@
+- `scripts/print_niimbot.sh` no longer carries a built-in Spoolman address: SPOOLMAN_URL comes from the environment or `~/.config/filament_iq/monitor-config.conf`, and when it is set nowhere the script stops before any request and says what to set (IN-1831).
