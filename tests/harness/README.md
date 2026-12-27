@@ -162,6 +162,19 @@ skipped, so filament-iq's own CI is unchanged until slice 3.
 - Trays carry the attributes HA's Bambu sensor really has (`filament_id`, `exists`, ...). No invented ones: 21b exists
   because print-ops read `tray_info_idx`, which the real sensor doesn't have (fixed in print-ops#369).
 
+### The full chain in CI: `HARNESS_REQUIRE` (IN-1871 slice 3)
+
+Without `HARNESS_PRINT_OPS` / `HARNESS_OPS_BOT`, a scenario that talks to print-ops or ops-bot is skipped. That is
+right for filament-iq's own CI, but a full-chain job would then go green having proved nothing. So that job sets
+`HARNESS_REQUIRE=print_ops,ops_bot`: if a named repo can't load (path unset, no `ui/` or `opsbot/`, or print-ops' deps
+missing), `test_required_repos_are_present` fails the run. An unknown name fails too, so a typo can't require
+nothing.
+
+```bash
+HARNESS_REQUIRE=print_ops,ops_bot HARNESS_PRINT_OPS=<print-ops tree> HARNESS_OPS_BOT=<ops-bot tree> \
+    python -m pytest tests/test_consumption_harness.py
+```
+
 ### Proving a scenario against real commits (`prove.sh`)
 
 ```bash

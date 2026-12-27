@@ -73,6 +73,23 @@ def test_scenario_files_are_valid():
 
 # Events that talk to print-ops or ops-bot: a scenario with one of them needs those repos to mean anything.
 _WORLD_EVENTS = {"bot_bind", "bot_unbind", "ops_bot_say", "print_card"}
+_NEEDS = {"print_ops": "needs print-ops: set HARNESS_PRINT_OPS to a print-ops checkout (IN-1871)",
+          "ops_bot": "needs ops-bot: set HARNESS_OPS_BOT to an ops-bot checkout with opsbot/ (IN-1869 part 2)"}
+
+
+def _required():
+    """HARNESS_REQUIRE=print_ops,ops_bot (CI's full-chain job): repos that must be there. Without one, its scenarios
+    would skip, and a skip reads as green: test_required_repos_are_present fails the run instead (IN-1871 slice 3)."""
+    names = {n.strip() for n in os.environ.get("HARNESS_REQUIRE", "").split(",") if n.strip()}
+    unknown = names - set(_NEEDS)
+    if unknown:
+        pytest.fail(f"HARNESS_REQUIRE: unknown {sorted(unknown)}; use {sorted(_NEEDS)}")
+    return names
+
+
+def _required_missing():
+    have = {"print_ops": printops_world.available(), "ops_bot": printops_world._load_ops_bot() is not None}
+    return sorted(n for n in _required() if not have[n])
 
 
 def _runnable(sc):
@@ -85,9 +102,7 @@ def _runnable(sc):
     if not (need_po or need_bot):
         return sc, ""
     if any(ev.get("event") in _WORLD_EVENTS for ev in sc.get("timeline", [])):
-        why = ("needs print-ops: set HARNESS_PRINT_OPS to a print-ops checkout (IN-1871)" if need_po else
-               "needs ops-bot: set HARNESS_OPS_BOT to an ops-bot checkout with opsbot/ (IN-1869 part 2)")
-        return sc, why
+        return sc, _NEEDS["print_ops" if need_po else "ops_bot"]
     return {k: v for k, v in sc.items() if k not in ("print_ops", "ops_bot")}, ""
 
 
@@ -101,6 +116,36 @@ def test_world_free_scenarios_run_without_the_other_repos(monkeypatch, tmp_path)
     assert "needs" in _runnable(talks)[1]
     monkeypatch.setenv(printops_world.OPS_BOT_ENV, str(tmp_path))          # set, but no opsbot/ in it (IN-1889)
     assert "needs" in _runnable({"ops_bot": True, "timeline": talks["timeline"]})[1]
+
+
+def test_harness_require_names_each_missing_repo(monkeypatch, tmp_path):
+    """IN-1871 slice 3: CI's full-chain job sets HARNESS_REQUIRE=print_ops,ops_bot. A required repo that can't load
+    must fail the run: its scenarios would only skip, and a skip reads as green, proving nothing."""
+    monkeypatch.delenv(printops_world.ENV, raising=False)
+    monkeypatch.delenv(printops_world.OPS_BOT_ENV, raising=False)
+    monkeypatch.setattr(printops_world, "_BOT", None)
+    monkeypatch.setenv("HARNESS_REQUIRE", "print_ops,ops_bot")
+    assert _required_missing() == ["ops_bot", "print_ops"]
+    monkeypatch.setenv("HARNESS_REQUIRE", " ops_bot ")
+    assert _required_missing() == ["ops_bot"]
+    monkeypatch.setenv("HARNESS_REQUIRE", "")
+    assert _required_missing() == []
+    monkeypatch.setattr(printops_world, "available", lambda: True)       # present -> not missing
+    monkeypatch.setattr(printops_world, "_load_ops_bot", lambda: object())
+    monkeypatch.setenv("HARNESS_REQUIRE", "print_ops,ops_bot")
+    assert _required_missing() == []
+
+
+def test_harness_require_refuses_an_unknown_name(monkeypatch):
+    """A typo (print-ops) must not quietly require nothing."""
+    monkeypatch.setenv("HARNESS_REQUIRE", "print-ops")
+    with pytest.raises(pytest.fail.Exception, match="unknown"):
+        _required()
+
+
+def test_required_repos_are_present():
+    missing = _required_missing()
+    assert not missing, f"HARNESS_REQUIRE names {missing}, but they can't be loaded (HARNESS_PRINT_OPS / HARNESS_OPS_BOT)"
 
 
 @pytest.mark.parametrize("path", _params())
