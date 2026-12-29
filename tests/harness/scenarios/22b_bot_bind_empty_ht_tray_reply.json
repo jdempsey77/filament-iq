@@ -1,0 +1,57 @@
+{
+ "id": "22b_bot_bind_empty_ht_tray_reply",
+ "title": "Bot bind on an empty AMS HT slot (exists: false) is refused with the push-it-in reply (22's twin on an HT, IN-2047)",
+ "notes": "22's twin on an AMS HT (IN-2047). With home-assistant-config#143 an HT tray reports exists from its tray_exist_bits bit (16 + id - 128); an HT with no spool sensed (unloaded) reads exists: false. Correct: the bot's bind onto slot 5 is refused before anything is sent, with the same push-the-filament-in reply as slot 3 in 22, and spool 80 stays on the Shelf. Pairs with 25c: exists decides on HT slots in both directions.",
+ "print_ops": true,
+ "spools": [
+  {
+   "spool_id": 80,
+   "material": "PLA",
+   "color": "FFFFFF",
+   "filament_db_id": 180,
+   "name": "Bambu PLA Basic White",
+   "external_id": "GFA00",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 5,
+   "state": "Empty",
+   "attributes": {
+    "empty": true,
+    "exists": false,
+    "remain": 0
+   }
+  },
+  {
+   "t": 120,
+   "event": "ops_bot_say",
+   "say": "bind spool 80 to slot 5"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [
+   {
+    "state": "refused",
+    "why_has": "Push the filament into the slot until the AMS grabs it"
+   }
+  ],
+  "location": {
+   "80": "Shelf"
+  },
+  "no_write": {
+   "80": [
+    "any"
+   ]
+  },
+  "alerts": []
+ },
+ "reconcile": true,
+ "ops_bot": true
+}

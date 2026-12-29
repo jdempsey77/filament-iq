@@ -1,0 +1,74 @@
+{
+ "id": "25c_bot_bind_untyped_loaded_ht_tray",
+ "title": "The bot binds onto a loaded AMS HT slot with no filament type set (slot 5 reads Empty with exists: true) (25b's twin on an HT, IN-2047)",
+ "notes": "25b's twin on an AMS HT (IN-2047, live 12-29 11:01). Jerry asked the bot to bind spool 152 to slot 5 (AMS HT, ams_128) and it refused 'empty': ha-bambulab v2.4.1 never decoded tray_exist_bits for HT units (ids 128-135), so the tray kept exists: null and the untyped spool read Empty. home-assistant-config#143 (applied 12-29 15:36) decodes the HT bit (16 + id - 128), so the tray now reports exists: true. Correct: Filament IQ and print-ops' bot bind take exists: true as loaded on an HT slot exactly as on AMS 1, the bind goes through, and spool 140 ends at AMS128_Slot1. Guards the per-slot path: nothing in either app may treat slots 5-7 (128+) apart for emptiness.",
+ "reconcile": true,
+ "settle_s": 700,
+ "spools": [
+  {
+   "spool_id": 140,
+   "material": "PLA",
+   "color": "30A040",
+   "filament_db_id": 240,
+   "name": "Fake PLA Green",
+   "spoolman_remaining_g": 700,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 5,
+   "state": "Empty",
+   "attributes": {
+    "empty": true,
+    "exists": true,
+    "type": "",
+    "color": "#00000000",
+    "name": "",
+    "remain": -1,
+    "tag_uid": "0000000000000000",
+    "tray_uuid": "00000000000000000000000000000000"
+   }
+  },
+  {
+   "t": 60,
+   "event": "ops_bot_say",
+   "say": "bind spool 140 to slot 5"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "helpers": {
+   "5": {
+    "spool_id": "140"
+   }
+  },
+  "location": {
+   "140": "AMS128_Slot1"
+  },
+  "logs_absent": [
+   "NONRFID_EMPTY_TRAY_CLEAR"
+  ],
+  "no_write": {
+   "140": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 5"
+  ],
+  "bot_replies": [
+   {
+    "state": "ok"
+   }
+  ]
+ },
+ "print_ops": true,
+ "ops_bot": true
+}

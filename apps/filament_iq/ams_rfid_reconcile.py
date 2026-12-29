@@ -2462,7 +2462,7 @@ class AmsRfidReconcile(FilamentIQBase):
                 until_utc = datetime.datetime.utcnow() + datetime.timedelta(seconds=RFID_PENDING_SECONDS)
                 self._set_rfid_pending_until(slot, until_utc)
 
-            # Deterministic invariant: empty tray → clear sticky expected state (physical slots 1–4 only).
+            # Deterministic invariant: empty tray → clear sticky expected state (any slot, AMS HT included: IN-2047).
             if tray_empty:
                 self._clear_expected_for_slot(slot, "tray_empty")
 
@@ -4597,7 +4597,7 @@ class AmsRfidReconcile(FilamentIQBase):
         return s
 
     def _is_tray_empty(self, tray_state, attrs):
-        """True if the slot holds no spool (tray_is_empty). Physical slots 1–4 only."""
+        """True if the slot holds no spool (tray_is_empty). Same rule for every slot: an AMS HT (ids 128+) reports exists too (IN-2047)."""
         return tray_is_empty(tray_state, attrs)
 
     def _normalize_tray_hex(self, raw):
