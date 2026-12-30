@@ -31,7 +31,7 @@ class _App(FilamentIQBase):
     FIQ_HA_STATE_HEALER = True
 
     def __init__(self, data_dir, now=1_000_000.0):
-        self.args = {"data_dir": data_dir, "notify_service": "mobile_app_YOUR_DEVICE",
+        self.args = {"data_dir": data_dir, "notify_service": "mobile_app_test_phone",
                      "printer_serial": "YOUR_PRINTER_SERIAL"}
         self.calls, self.logs, self.notes = [], [], []
         _CLOCK["now"] = now

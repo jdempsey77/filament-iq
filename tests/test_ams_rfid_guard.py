@@ -527,4 +527,4 @@ class TestMaybeNotifyException:
             "tag_uid": "AA", "ha_spool_uuid": "",
         }
         app._maybe_notify(1, violation)
-        assert _has_log(app, "notify failed")
+        assert _has_log(app, "FIQ_NOTIFY_BELL_FAILED")   # IN-2056: fiq_notify itself logs it, never raises

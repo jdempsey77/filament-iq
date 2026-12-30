@@ -630,7 +630,7 @@ class Harness:
             "threemf_enabled": True, "printer_ftps_port": 990,
             "lifecycle_phase1_enabled": True, "lifecycle_phase2_enabled": True, "lifecycle_phase3_enabled": True,
             "weight_reconcile_enabled": True, "bambulab_cache_path": self.cache_dir + "/",
-            "data_dir": self.data_dir, "ams_units": AMS_UNITS, "notify_service": "mobile_app_YOUR_DEVICE",
+            "data_dir": self.data_dir, "ams_units": AMS_UNITS, "notify_service": "mobile_app_test_phone",
         }
         args.update(self.sc.get("usage_args", {}))
         self.usage = _bind_app(_usage_mod.AmsPrintUsageSync)(self.ha, "ams_print_usage_sync", args)
@@ -655,7 +655,7 @@ class Harness:
                 "nonrfid_enabled_entity": "input_boolean.filament_iq_nonrfid_enabled",
                 "last_mapping_json_path": os.path.join(self.tmp, "filament_iq", "filament_iq_last_mapping.json"),
                 "startup_suppress_swap_entity": "input_boolean.filament_iq_startup_suppress_swap",
-                "data_dir": self.data_dir, "notify_service": "mobile_app_YOUR_DEVICE",
+                "data_dir": self.data_dir, "notify_service": "mobile_app_test_phone",
             }
             cargs.update(self.sc.get("reconcile_args", {}))
             self.reconcile = _bind_app(_reconcile_mod.AmsRfidReconcile)(self.ha, "ams_rfid_reconcile", cargs)

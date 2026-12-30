@@ -103,7 +103,7 @@ class _TestableUsageSync(AmsPrintUsageSync):
         self.nousage_alert_min_seconds = float(a.get("nousage_alert_min_seconds", 300))
         self.auto_empty_spools = bool(a.get("auto_empty_spools", False))
         self.auto_archive_depleted_spools = bool(a.get("auto_archive_depleted_spools", False))
-        self.notify_service = str(a.get("notify_service", "mobile_app_YOUR_DEVICE"))
+        self.notify_service = str(a.get("notify_service", "mobile_app_test_phone"))
         _data_dir = str(a.get("data_dir", "")).strip().rstrip("/") or _DEFAULT_DATA_DIR
         self._seen_jobs_path = os.path.join(_data_dir, "seen_job_keys.json")
         self._active_print_file = pathlib.Path(_data_dir) / "active_print.json"
@@ -2628,7 +2628,7 @@ class TestCheckUnboundTrays:
         app._trays_used = {1}
         app._check_unbound_trays({})
         assert any("PRINT_UNBOUND_WARNING" in msg for msg, _ in app._log_calls)
-        assert any(c["service"] == "notify/mobile_app_YOUR_DEVICE" for c in app._service_calls)
+        assert any(c["service"] == "notify/mobile_app_test_phone" for c in app._service_calls)
 
     def test_unbound_with_notify_target(self):
         """notify_target arg is now ignored; always routes to mobile app."""
@@ -2639,7 +2639,7 @@ class TestCheckUnboundTrays:
         app._print_active = True
         app._trays_used = {1}
         app._check_unbound_trays({})
-        assert any(c["service"] == "notify/mobile_app_YOUR_DEVICE" for c in app._service_calls)
+        assert any(c["service"] == "notify/mobile_app_test_phone" for c in app._service_calls)
 
     def test_bound_slot_no_warning(self):
         app = _TestableUsageSync(state_map={

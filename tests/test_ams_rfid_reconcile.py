@@ -7751,3 +7751,201 @@ def test_unbound_preset_tray_skips_a_spool_of_another_product():
     picked = [w.get("value") for w in r._helper_writes if w.get("entity_id") == f"input_text.ams_slot_{slot}_spool_id"]
     assert "160" not in picked and not [p for p in sm.patches if p.get("spool_id") == 160]
     assert picked[-1:] == ["161"]
+
+
+# ── IN-2056: a tray set that gives up still reconciles, whatever the notify service ──
+class _GoneNotify(Exception):
+    pass
+
+
+@pytest.mark.parametrize("notify_service", ["mobile_app_YOUR_DEVICE", "mobile_app_gone"],
+                         ids=["placeholder", "missing-in-ha"])
+def test_a_tray_set_give_up_reconciles_even_when_the_push_cannot_go(notify_service):
+    """12-29 21:38: slot 5's give-up pushed to a notify service HA doesn't have; the ServiceException went out of
+    the scheduler callback, so the slot was never reconciled and the AppDaemon ready check failed every deploy."""
+    r = TestableReconcile(FakeSpoolman([], []), {"input_boolean.filament_iq_enabled": "on"}, args=_DEFAULT_ARGS)
+    r.notify_service = notify_service
+    calls, ran = [], []
+
+    def call_service(service, **kw):
+        calls.append(service)
+        if service.startswith("notify/"):
+            raise _GoneNotify(f"notify has no service {service}")
+    r.call_service = call_service
+    r._set_tray_end = lambda slot: None
+    r._run_reconcile = lambda reason, slots_filter=None, **kw: ran.append((reason, slots_filter))
+    r._set_tray_give_up(5, 152, "the tray didn't change")
+    assert ran == [("slot_assigned_slot_5", [5])]
+    assert "persistent_notification/create" in calls
+
+
+# ── IN-2056 gate (#146): 'Slot N blocked' pushes once per chip, not every safety poll ──
+_DEPLETED_UUID = "D1E2F3A4BBCCDDEE00112233AABBCCDD"
+_OTHER_DEPLETED_UUID = "A0A1A2A3BBCCDDEE00112233AABBCCDD"
+
+
+def _depleted_chip_app():
+    sm = FakeSpoolman([_spool(62, lot_nr=_DEPLETED_UUID, location="Empty"),
+                       _spool(63, lot_nr=_OTHER_DEPLETED_UUID, location="Empty")], [_bambu_filament()])
+    state_map = {}
+    for s in range(1, 7):
+        for h in ("spool_id", "expected_spool_id"):
+            state_map[f"input_text.ams_slot_{s}_{h}"] = "0"
+        for h in ("status", "tray_signature", "unbound_reason"):
+            state_map[f"input_text.ams_slot_{s}_{h}"] = ""
+    r = TestableReconcile(sm, state_map, args=_DEFAULT_ARGS)
+    r.notify_service = "mobile_app_test"
+    r._pushes, r._refuse = [], False
+    plain = r.call_service
+
+    def call_service(service, **kw):
+        if service.startswith("notify/"):
+            if r._refuse:
+                raise RuntimeError("HA has no such notify service")
+            r._pushes.append(kw.get("title", ""))
+        plain(service, **kw)
+    r.call_service = call_service
+    _load_slot2(r, _DEPLETED_UUID)
+    return r
+
+
+def _load_slot2(r, tray_uuid):
+    for s in range(1, 7):
+        if s == 2 and tray_uuid:
+            attrs, state = {"tag_uid": "BBCCDDEE", "tray_uuid": tray_uuid, "type": "PLA", "color": "ff0000",
+                            "name": "Bambu PLA", "filament_id": "bambu", "tray_weight": 1000, "remain": 50}, "valid"
+        else:
+            attrs, state = {"tag_uid": "", "type": "", "color": "", "name": "", "filament_id": "",
+                            "tray_weight": 0, "remain": 0}, "empty"
+        r._state_map[_tray_entity(s)] = {"attributes": attrs, "state": state}
+        r._state_map[f"{_tray_entity(s)}::all"] = {"attributes": attrs, "state": state}
+
+
+def _blocked(r):
+    return [t for t in r._pushes if "Slot 2 blocked" in t]
+
+
+def test_a_depleted_chip_left_in_a_slot_pushes_once_not_every_poll():
+    r = _depleted_chip_app()
+    for i in range(4):                                  # the 600 s safety poll, four times
+        r._run_reconcile(f"safety_poll_{i}")
+    assert len(_blocked(r)) == 1, r._pushes
+
+
+def test_a_refused_push_is_tried_again_and_then_not_repeated():
+    r = _depleted_chip_app()
+    r._refuse = True
+    r._run_reconcile("poll_1")
+    assert _blocked(r) == []
+    r._refuse = False
+    r._run_reconcile("poll_2")
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 1, r._pushes
+
+
+def test_the_chip_taken_out_and_put_back_pushes_again():
+    r = _depleted_chip_app()
+    r._run_reconcile("poll_1")
+    _load_slot2(r, "")                                  # the spool is taken out
+    r._run_reconcile("poll_2")
+    _load_slot2(r, _DEPLETED_UUID)                      # and put back later
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 2, r._pushes
+
+
+def test_another_depleted_chip_in_the_slot_pushes_again():
+    r = _depleted_chip_app()
+    r._run_reconcile("poll_1")
+    _load_slot2(r, _OTHER_DEPLETED_UUID)
+    r._run_reconcile("poll_2")
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 2, r._pushes
+
+
+# ── IN-2056 (chat 11:21): the tray-set give-up push goes once per slot and cause, not on every failed bind ──
+def _give_up_app():
+    r = TestableReconcile(FakeSpoolman([], []), {"input_boolean.filament_iq_enabled": "on"}, args=_DEFAULT_ARGS)
+    r.notify_service = "mobile_app_test"
+    r._pushes, r._bells = [], []
+    plain = r.call_service
+
+    def call_service(service, **kw):
+        if service.startswith("notify/"):
+            r._pushes.append(kw.get("message", ""))
+        if service == "persistent_notification/create":
+            r._bells.append(kw.get("notification_id"))
+        plain(service, **kw)
+    r.call_service = call_service
+    r._set_tray_end = lambda slot: None
+    r._run_reconcile = lambda reason, slots_filter=None, **kw: None
+    return r
+
+
+def _confirm(r, slot, spool_id):
+    """One read-back that matches: _set_tray_poll's CONFIRMED branch."""
+    fields = {"tray_info_idx": "Pa702881", "tray_type": "PLA", "tray_color": "C5C912FF"}
+    r._state_map[f"input_text.ams_slot_{slot}_spool_id"] = str(spool_id)
+    tray = {"state": "valid", "attributes": {"filament_id": "Pa702881", "type": "PLA", "color": "#C5C912FF"}}
+    r._state_map[f"{r._tray_entity_by_slot[slot]}::all"] = tray
+    r._state_map[r._tray_entity_by_slot[slot]] = tray
+    r._finish_slot_assigned = lambda *a, **k: None
+    r._set_tray_pending()[slot] = "tok"
+    r._set_tray_poll({"slot": slot, "spool_id": spool_id, "fields": fields, "token": "tok", "tries": 1})
+
+
+WHY = "the printer did not show it within 60 s"
+
+
+def test_the_same_give_up_twice_pushes_once():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    r._set_tray_give_up(5, 152, WHY)
+    assert len(r._pushes) == 1, r._pushes
+    assert any("SET_TRAY_GIVE_UP_PUSH_SKIPPED slot=5" in m for m, _ in r._log_calls)
+    assert r._bells == ["filament_iq_set_tray_slot_5"] * 2, "the bell entry is still updated on the skipped push"
+
+
+def test_another_spool_or_cause_pushes_again():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    r._set_tray_give_up(5, 153, WHY)
+    r._set_tray_give_up(5, 153, "a print started before the printer showed it")
+    assert len(r._pushes) == 3, r._pushes
+
+
+def test_a_confirmed_set_lets_the_next_give_up_push():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    _confirm(r, 5, 152)
+    assert any("SET_TRAY_CONFIRMED slot=5" in m for m, _ in r._log_calls)
+    r._set_tray_give_up(5, 152, WHY)
+    assert len(r._pushes) == 2, r._pushes
+
+
+def test_a_give_up_push_that_did_not_go_is_tried_at_the_next_give_up():
+    r = _give_up_app()
+    r.notify_service = ""
+    r._set_tray_give_up(5, 152, WHY)
+    r.notify_service = "mobile_app_test"
+    r._set_tray_give_up(5, 152, WHY)
+    assert len(r._pushes) == 1, r._pushes
+
+
+def test_each_slot_has_its_own_give_up_push():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    r._set_tray_give_up(6, 152, WHY)
+    assert len(r._pushes) == 2, r._pushes
+
+
+@pytest.mark.parametrize("unreadable", ["unavailable", "unknown"])
+def test_a_tray_that_reads_unavailable_keeps_the_blocked_record(unreadable):
+    """Gate on #206: a printer or connection drop is not a change in the slot; the same chip must not push again."""
+    r = _depleted_chip_app()
+    r._run_reconcile("poll_1")
+    for key in (_tray_entity(2), f"{_tray_entity(2)}::all"):
+        r._state_map[key] = {"attributes": {}, "state": unreadable}
+    r._run_reconcile("poll_2")
+    _load_slot2(r, _DEPLETED_UUID)                      # the printer is back, the same chip still in the slot
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 1, r._pushes

@@ -257,7 +257,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self.nousage_alert_min_seconds = float(
             self.args.get("nousage_alert_min_seconds", 300)
         )
-        self.notify_service = str(self.args.get("notify_service", "mobile_app_YOUR_DEVICE"))
+        self.notify_service = str(self.args.get("notify_service", "") or "")   # unset: no push (IN-2056)
         _data_dir = str(self.args.get("data_dir", "")).strip().rstrip("/") or _DEFAULT_DATA_DIR
         self._seen_jobs_path = os.path.join(_data_dir, "seen_job_keys.json")
         self._active_print_file = pathlib.Path(_data_dir) / "active_print.json"
@@ -2124,23 +2124,21 @@ class AmsPrintUsageSync(FilamentIQBase):
             f"slot, nothing recorded",
             level="WARNING",
         )
-        try:
-            self.fiq_notify(
-                "Consumption Not Recorded",
-                (
-                    f"Print '{task_name}' finished but no filament slot was "
-                    f"tracked (slicer estimate {print_weight_g:.0f} g). Nothing "
-                    "was recorded in Spoolman."
-                ),
-                push=True,
-                push_service=self.notify_service,
-                tag="fiq-nousage-job",
-            )
-            self.log(
-                f"USAGE_NO_SLOTS_NOTIFY job_key={self._job_key}", level="INFO"
-            )
-        except Exception as e:
-            self.log(f"USAGE_NO_SLOTS_NOTIFY_FAILED: {e}", level="WARNING")
+        sent = self.fiq_notify(       # IN-2056: never raises; says whether the push went out
+            "Consumption Not Recorded",
+            (
+                f"Print '{task_name}' finished but no filament slot was "
+                f"tracked (slicer estimate {print_weight_g:.0f} g). Nothing "
+                "was recorded in Spoolman."
+            ),
+            push=True,
+            push_service=self.notify_service,
+            tag="fiq-nousage-job",
+        )
+        if sent:
+            self.log(f"USAGE_NO_SLOTS_NOTIFY job_key={self._job_key}", level="INFO")
+        else:
+            self.log(f"USAGE_NO_SLOTS_NOTIFY_FAILED job_key={self._job_key}: not sent", level="WARNING")
 
     def _do_finish(self, status: str) -> None:
         """Orchestrate the five phases of print finish processing."""
@@ -2545,27 +2543,22 @@ class AmsPrintUsageSync(FilamentIQBase):
                     and d.spool_id is not None
                     and _alert_due
                 ):
-                    try:
-                        self.fiq_notify(
-                            "Consumption Not Recorded",
-                            (
-                                f"Slot {d.slot} (spool {d.spool_id}) used filament "
-                                "but no slicer data or RFID delta was available to "
-                                "record consumption in Spoolman."
-                            ),
-                            push=True,
-                            push_service=self.notify_service,
-                            tag=f"fiq-nousage-slot-{d.slot}",
-                        )
-                        self.log(
-                            f"USAGE_NO_EVIDENCE_NOTIFY slot={d.slot} spool_id={d.spool_id}",
-                            level="INFO",
-                        )
-                    except Exception as e:
-                        self.log(
-                            f"USAGE_NO_EVIDENCE_NOTIFY_FAILED slot={d.slot}: {e}",
-                            level="WARNING",
-                        )
+                    sent = self.fiq_notify(       # IN-2056: never raises; says whether the push went out
+                        "Consumption Not Recorded",
+                        (
+                            f"Slot {d.slot} (spool {d.spool_id}) used filament "
+                            "but no slicer data or RFID delta was available to "
+                            "record consumption in Spoolman."
+                        ),
+                        push=True,
+                        push_service=self.notify_service,
+                        tag=f"fiq-nousage-slot-{d.slot}",
+                    )
+                    if sent:
+                        self.log(f"USAGE_NO_EVIDENCE_NOTIFY slot={d.slot} spool_id={d.spool_id}", level="INFO")
+                    else:
+                        self.log(f"USAGE_NO_EVIDENCE_NOTIFY_FAILED slot={d.slot} spool_id={d.spool_id}: not sent",
+                                 level="WARNING")
 
         # ── EXECUTE ──────────────────────────────────────────────────────
         all_decisions, patched, failed = self._execute_writes(
@@ -4357,15 +4350,14 @@ class AmsPrintUsageSync(FilamentIQBase):
                  f"limit_g={limit}", level="WARNING")
         if not self.fiq_enabled():
             return          # #171 re-gate: paused, fiq_notify sends nothing; the push goes once the pause ends
-        try:
-            self.fiq_notify(
+        # IN-2056: fiq_notify never raises; 'pushed' only once the push went out (disagree_ledger rule), else the
+        # next check tries again
+        if not self.fiq_notify(
                 f"Weigh spool #{sid}",
                 (f"Slot {slot}: the gauge reads {gauge:.0f} g, Spoolman {sm:.0f} g ({gap:.0f} g apart). "
                  f"Weigh spool #{sid} on print-ops: the scale settles it. Nothing is written until then."),
-                push=True, tag=f"fiq-disagree-spool-{sid}",
-            )
-        except Exception as exc:
-            self.log(f"DISAGREE_NOTIFY_FAILED spool_id={sid} error={exc}", level="WARNING")
+                push=True, tag=f"fiq-disagree-spool-{sid}"):
+            self.log(f"DISAGREE_NOTIFY_FAILED spool_id={sid} not sent: tried again at the next check", level="WARNING")
             return
         self._disagree_ledger().mark_pushed(sid, self._now_utc().isoformat())
 

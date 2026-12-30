@@ -283,3 +283,35 @@ def test_full_finish_still_schedules_the_reconciler_once(tmp_path):
     app._do_finish("finish")
 
     assert len(_reconcile_calls(app)) == 1
+
+
+# ── IN-2056 gate: "NOTIFY" is logged only when the push went out ──
+def test_a_no_evidence_alert_whose_push_was_refused_is_not_logged_as_sent(tmp_path):
+    app = _nonrfid_app(tmp_path, 2 * 3600 + 25 * 60)
+    calls = app._service_calls
+
+    def call_service(service, **kw):
+        calls.append({"service": service, **kw})
+        if service.startswith(("notify/", "script/notify_jerry")):
+            raise RuntimeError("HA has no such notify service")
+    app.call_service = call_service
+    app._do_finish("failed")
+    assert not _has_log(app, "USAGE_NO_EVIDENCE_NOTIFY slot=4")
+    assert _has_log(app, "USAGE_NO_EVIDENCE_NOTIFY_FAILED slot=4")
+
+
+def test_a_no_slots_alert_whose_push_was_refused_is_not_logged_as_sent():
+    app = _TestableUsageSync(state_map={"input_text.ams_slot_1_spool_id": "99"}, args={})   # a spool is bound
+    assert app.fiq_enabled()
+
+    def call_service(service, **kw):
+        app._service_calls.append({"service": service, **kw})
+        if service.startswith(("notify/", "script/notify_jerry")):
+            raise RuntimeError("HA has no such notify service")
+    app.call_service = call_service
+    app._notify_no_active_slots("finish", "cube", 12.0)
+    assert not _has_log(app, "USAGE_NO_SLOTS_NOTIFY job_key")
+    assert _has_log(app, "USAGE_NO_SLOTS_NOTIFY_FAILED")
+    app.call_service = lambda service, **kw: app._service_calls.append({"service": service, **kw})
+    app._notify_no_active_slots("finish", "cube", 12.0)
+    assert _has_log(app, "USAGE_NO_SLOTS_NOTIFY job_key")

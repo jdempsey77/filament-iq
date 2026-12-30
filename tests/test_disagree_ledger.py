@@ -287,3 +287,31 @@ def test_a_failed_save_pushes_once_naming_the_check(tmp_path):
     assert len(alerts) == 1, alerts
     assert "data folder" in alerts[0].get("message", "").lower()
     assert _has_log(app, "DISAGREE_SAVE_FAILED")
+
+
+# ── IN-2056 gate: fiq_notify no longer raises, so 'pushed' follows what it returns ──
+def _refuse_pushes(app):
+    calls = app._service_calls
+
+    def call_service(service, **kw):
+        calls.append({"service": service, **kw})
+        if service.startswith(("notify/", "script/notify_jerry")):
+            raise RuntimeError("HA has no such notify service")
+    app.call_service = call_service
+
+
+@pytest.mark.parametrize("how", ["refused", "no_service"])
+def test_a_push_that_did_not_go_is_not_marked_pushed_and_goes_at_the_next_check(tmp_path, how):
+    app, _ = _zero_app(tmp_path, gauge="900.0")          # 900 g apart on a 1 kg tray
+    real_call, real_service = app.call_service, app.notify_service
+    if how == "refused":
+        _refuse_pushes(app)
+    else:
+        app.notify_service = ""
+    app._execute_writes([_d()], "job_a")
+    app._execute_writes([_d(4.0)], "job_b")
+    assert not app._disagree_ledger().get(99).get("pushed")
+    assert _has_log(app, "DISAGREE_NOTIFY_FAILED spool_id=99")
+    app.call_service, app.notify_service = real_call, real_service
+    app._execute_writes([_d(3.0)], "job_c")
+    assert app._disagree_ledger().get(99)["pushed"]
