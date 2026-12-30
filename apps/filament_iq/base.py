@@ -444,7 +444,7 @@ class FilamentIQBase(hass.Hass):
     }
 
     def fiq_notify(self, title, message, notification_id=None, push=False,
-                    push_service=None, tag=None, url=None, level="active") -> None:
+                    push_service=None, tag=None, url=None, level="active") -> bool:
         """Single notification chokepoint: gates persistent + push notifications
         on the master pause switch. When paused, logs one debug line and sends
         nothing.
@@ -461,10 +461,16 @@ class FilamentIQBase(hass.Hass):
         ServiceException from here ended a tray-set callback before it
         reconciled its slot, and its traceback failed every HA deploy's ready
         check until AppDaemon restarted.
+
+        Returns True only when everything it was asked to send went out (the
+        bell when notification_id is given, the push when push=True). Paused,
+        no service, or refused: False, so a caller that records "pushed" can
+        try again later.
         """
+        sent = True
         if not self.fiq_enabled():
             self.log(f"FIQ_PAUSED suppressed notification: {title}", level="DEBUG")
-            return
+            return False
         if notification_id is not None:
             try:
                 self.call_service(
@@ -475,17 +481,18 @@ class FilamentIQBase(hass.Hass):
                 )
                 self._fiq_registry_add(notification_id)
             except Exception as exc:
+                sent = False
                 self.log(f"FIQ_NOTIFY_BELL_FAILED notification_id={notification_id} "
                          f"error={type(exc).__name__}: {str(exc)[:200]}", level="WARNING")
         if not push:
-            return
+            return sent
         service = str(push_service or getattr(self, "notify_service", None) or "").strip()
         if not service or service == self.FIQ_NOTIFY_PLACEHOLDER:
             if not getattr(self, "_fiq_no_service_warned", False):
                 self._fiq_no_service_warned = True
                 self.log(f"FIQ_NOTIFY_NO_SERVICE no push sent ({title}): set notify_service for this app "
                          f"in apps.yaml", level="WARNING")
-            return
+            return False
         recipients = self._FIQ_HELPER_RECIPIENTS.get(service)
         try:
             if recipients:
@@ -504,6 +511,8 @@ class FilamentIQBase(hass.Hass):
         except Exception as exc:
             self.log(f"FIQ_NOTIFY_PUSH_FAILED service={service} error={type(exc).__name__}: {str(exc)[:200]}",
                      level="WARNING")
+            return False
+        return sent
 
     @property
     def dry_run(self) -> bool:

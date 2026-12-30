@@ -609,3 +609,27 @@ class TestNotifyNeverRaises:
             if name.endswith(".py") and name != "base.py":
                 src = open(os.path.join(apps, name)).read()
                 assert "mobile_app_YOUR_DEVICE" not in src, name
+
+
+class TestNotifySaysWhetherItWent:
+    """IN-2056 gate: callers that record 'pushed' need to know; fiq_notify returns True only when all it was asked
+    to send went out."""
+
+    def test_true_when_the_push_and_the_bell_went(self):
+        app = _MissingNotifyBase(fail_on=(), state_map=TestNotifyNeverRaises.ON)
+        assert app.fiq_notify("T", "m", notification_id="n1", push=True, push_service="mobile_app_other_phone") is True
+
+    def test_true_for_a_bell_alone(self):
+        assert _MissingNotifyBase(fail_on=(), state_map=TestNotifyNeverRaises.ON).fiq_notify("T", "m", notification_id="n1") is True
+
+    @pytest.mark.parametrize("fail_on, service", [(("notify/",), "mobile_app_other_phone"),
+                                                  (("script/",), "jerry_mobile"),
+                                                  (("persistent_notification/",), "mobile_app_other_phone"),
+                                                  ((), ""), ((), "mobile_app_YOUR_DEVICE")])
+    def test_false_when_anything_asked_did_not_go(self, fail_on, service):
+        app = _MissingNotifyBase(fail_on=fail_on, state_map=TestNotifyNeverRaises.ON)
+        assert app.fiq_notify("T", "m", notification_id="n1", push=True, push_service=service or None) is False
+
+    def test_false_for_a_bell_alone_that_failed(self):
+        app = _MissingNotifyBase(fail_on=("persistent_notification/",), state_map=TestNotifyNeverRaises.ON)
+        assert app.fiq_notify("T", "m", notification_id="n1") is False
