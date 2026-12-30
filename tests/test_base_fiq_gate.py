@@ -173,8 +173,8 @@ class TestFiqNotify:
 
     def test_unknown_service_keeps_legacy_direct_call_recipient_unchanged(self):
         app = _TestableBase(state_map={"input_boolean.filament_iq_enabled": "on"})
-        app.fiq_notify("T", "m", push=True, push_service="mobile_app_YOUR_DEVICE")
-        assert app._service_calls[0]["service"] == "notify/mobile_app_YOUR_DEVICE"
+        app.fiq_notify("T", "m", push=True, push_service="mobile_app_other_phone")
+        assert app._service_calls[0]["service"] == "notify/mobile_app_other_phone"
 
     def test_helper_push_paused_sends_nothing(self):
         app = _TestableBase(state_map={"input_boolean.filament_iq_enabled": "off"})
@@ -544,3 +544,68 @@ class TestInitializeWrapperRobustness:
         app.initialize()
         assert len(bootstrap_calls) == 1
         assert app.initialize_call_count == 1
+
+
+# ── IN-2056: a push never raises, and the placeholder is never called ──
+class _ServiceException(Exception):
+    pass
+
+
+class _MissingNotifyBase(_TestableBase):
+    """HA on 12-29 21:38: notify/<service> doesn't exist, so call_service raises."""
+
+    def __init__(self, fail_on=("notify/",), **kw):
+        super().__init__(**kw)
+        self.fail_on = fail_on
+
+    def call_service(self, service, **kwargs):
+        self._service_calls.append({"service": service, **kwargs})
+        if any(service.startswith(p) for p in self.fail_on):
+            raise _ServiceException(f"domain 'notify' exists but does not contain service '{service}'")
+
+
+class TestNotifyNeverRaises:
+    ON = {"input_boolean.filament_iq_enabled": "on"}
+
+    @pytest.mark.parametrize("service", [None, "", "  ", "mobile_app_YOUR_DEVICE"])
+    def test_an_unset_or_placeholder_service_sends_no_push(self, service):
+        app = _TestableBase(state_map=self.ON)
+        app.notify_service = service
+        app.fiq_notify("T", "m", notification_id="nid_1", push=True)
+        assert [c["service"] for c in app._service_calls] == ["persistent_notification/create"]   # the bell still
+        assert any(lv == "WARNING" and "FIQ_NOTIFY_NO_SERVICE" in m for lv, m in app._log_calls)
+
+    def test_the_no_service_warning_is_logged_once(self):
+        app = _TestableBase(state_map=self.ON)
+        app.notify_service = ""
+        app.fiq_notify("T", "m", push=True)
+        app.fiq_notify("T2", "m2", push=True)
+        assert len([m for _, m in app._log_calls if "FIQ_NOTIFY_NO_SERVICE" in m]) == 1
+
+    def test_a_push_that_raises_is_logged_not_raised(self):
+        app = _MissingNotifyBase(state_map=self.ON)
+        app.fiq_notify("T", "m", notification_id="nid_1", push=True, push_service="mobile_app_gone")
+        assert [c["service"] for c in app._service_calls] == ["persistent_notification/create",
+                                                                "notify/mobile_app_gone"]
+        warn = [m for lv, m in app._log_calls if lv == "WARNING" and "FIQ_NOTIFY_PUSH_FAILED" in m]
+        assert len(warn) == 1 and "_ServiceException" in warn[0] and "mobile_app_gone" in warn[0]
+        assert not any("apps/filament_iq/" in m for _, m in app._log_calls)   # the ready check fails on that text
+
+    def test_a_helper_push_that_raises_is_logged_not_raised(self):
+        app = _MissingNotifyBase(fail_on=("script/",), state_map=self.ON)
+        app.fiq_notify("T", "m", push=True, push_service="jerry_mobile")
+        assert any("FIQ_NOTIFY_PUSH_FAILED" in m for _, m in app._log_calls)
+
+    def test_a_bell_that_raises_still_tries_the_push(self):
+        app = _MissingNotifyBase(fail_on=("persistent_notification/",), state_map=self.ON)
+        app.fiq_notify("T", "m", notification_id="nid_1", push=True, push_service="mobile_app_jerry")
+        assert [c["service"] for c in app._service_calls] == ["persistent_notification/create",
+                                                                "notify/mobile_app_jerry"]
+        assert any("FIQ_NOTIFY_BELL_FAILED" in m for _, m in app._log_calls)
+
+    def test_no_app_defaults_to_the_placeholder(self):
+        apps = os.path.join(os.path.dirname(__file__), "..", "apps", "filament_iq")
+        for name in sorted(os.listdir(apps)):
+            if name.endswith(".py") and name != "base.py":
+                src = open(os.path.join(apps, name)).read()
+                assert "mobile_app_YOUR_DEVICE" not in src, name

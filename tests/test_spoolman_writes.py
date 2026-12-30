@@ -629,8 +629,8 @@ def test_a2_notify_exception_does_not_abort_decisions_loop():
     assert recorder.use_count == 2, (
         f"Expected both spools written despite notify failure; got use_count={recorder.use_count}"
     )
-    assert _has_log(app, "SLOT_HELPER_NOTIFY_FAILED"), (
-        "Expected SLOT_HELPER_NOTIFY_FAILED logged when notify raises"
+    assert _has_log(app, "FIQ_NOTIFY_BELL_FAILED"), (   # IN-2056: fiq_notify itself logs it, never raises
+        "Expected FIQ_NOTIFY_BELL_FAILED logged when notify raises"
     )
 
 

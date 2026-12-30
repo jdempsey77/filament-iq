@@ -355,7 +355,7 @@ class TestNotifyErrorException:
             raise RuntimeError("HA unreachable")
         app.call_service = _fail
         app._notify_error("test error")
-        assert _has_log(app, "could not create notification")
+        assert _has_log(app, "FIQ_NOTIFY_BELL_FAILED")   # IN-2056: fiq_notify itself logs it, never raises
 
 
 class TestWaitThenRefresh:

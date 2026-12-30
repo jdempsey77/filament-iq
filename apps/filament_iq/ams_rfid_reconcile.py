@@ -515,7 +515,7 @@ class AmsRfidReconcile(FilamentIQBase):
         self._settle_pending = {}
         self.nonrfid_settle_delay_s = int(self.args.get("nonrfid_settle_delay_s", 90))
         self.notify_service = str(
-            self.args.get("notify_service", "mobile_app_YOUR_DEVICE")
+            self.args.get("notify_service", "") or ""   # unset: no push (base.fiq_notify, IN-2056)
         ).strip()
         self._missing_helper_warned = set()
         self._pending_helper_warned = set()

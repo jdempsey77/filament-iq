@@ -436,6 +436,8 @@ class FilamentIQBase(hass.Hass):
     # payload shape (tag/group/url/interruption level, iOS thread-id) lives in one place.
     FIQ_NOTIFY_GROUP = "filament-iq"
     FIQ_TAP_URL = "/lovelace-stage/printer"
+    # The docs' stand-in for a real notifier name (this repo is public): never a service to call (IN-2056).
+    FIQ_NOTIFY_PLACEHOLDER = "mobile_app_YOUR_DEVICE"
     _FIQ_HELPER_RECIPIENTS = {
         "jerry_mobile": "jerry", "notify.jerry_mobile": "jerry",
         "household_mobile": "household", "notify.household_mobile": "household",
@@ -452,21 +454,40 @@ class FilamentIQBase(hass.Hass):
         Any other configured service keeps the legacy direct notify/<service>
         call so recipients never change. `notification_id` creates the bell
         entry as before; bell-only callers (push=False) are untouched.
+
+        IN-2056: it never raises. No service set (or the docs' placeholder)
+        means no push and one warning per app; a bell or a push HA refuses
+        (a notify service it doesn't have) is one warning line. On 12-29 a
+        ServiceException from here ended a tray-set callback before it
+        reconciled its slot, and its traceback failed every HA deploy's ready
+        check until AppDaemon restarted.
         """
         if not self.fiq_enabled():
             self.log(f"FIQ_PAUSED suppressed notification: {title}", level="DEBUG")
             return
         if notification_id is not None:
-            self.call_service(
-                "persistent_notification/create",
-                title=title,
-                message=message,
-                notification_id=notification_id,
-            )
-            self._fiq_registry_add(notification_id)
-        if push:
-            service = push_service or getattr(self, "notify_service", None)
-            recipients = self._FIQ_HELPER_RECIPIENTS.get(str(service or ""))
+            try:
+                self.call_service(
+                    "persistent_notification/create",
+                    title=title,
+                    message=message,
+                    notification_id=notification_id,
+                )
+                self._fiq_registry_add(notification_id)
+            except Exception as exc:
+                self.log(f"FIQ_NOTIFY_BELL_FAILED notification_id={notification_id} "
+                         f"error={type(exc).__name__}: {str(exc)[:200]}", level="WARNING")
+        if not push:
+            return
+        service = str(push_service or getattr(self, "notify_service", None) or "").strip()
+        if not service or service == self.FIQ_NOTIFY_PLACEHOLDER:
+            if not getattr(self, "_fiq_no_service_warned", False):
+                self._fiq_no_service_warned = True
+                self.log(f"FIQ_NOTIFY_NO_SERVICE no push sent ({title}): set notify_service for this app "
+                         f"in apps.yaml", level="WARNING")
+            return
+        recipients = self._FIQ_HELPER_RECIPIENTS.get(service)
+        try:
             if recipients:
                 self.call_service(
                     "script/notify_jerry",
@@ -478,8 +499,11 @@ class FilamentIQBase(hass.Hass):
                     level=level,
                     recipients=recipients,
                 )
-            elif service:
+            else:
                 self.call_service(f"notify/{service}", title=title, message=message)
+        except Exception as exc:
+            self.log(f"FIQ_NOTIFY_PUSH_FAILED service={service} error={type(exc).__name__}: {str(exc)[:200]}",
+                     level="WARNING")
 
     @property
     def dry_run(self) -> bool:

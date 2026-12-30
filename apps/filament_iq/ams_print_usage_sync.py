@@ -257,7 +257,7 @@ class AmsPrintUsageSync(FilamentIQBase):
         self.nousage_alert_min_seconds = float(
             self.args.get("nousage_alert_min_seconds", 300)
         )
-        self.notify_service = str(self.args.get("notify_service", "mobile_app_YOUR_DEVICE"))
+        self.notify_service = str(self.args.get("notify_service", "") or "")   # unset: no push (IN-2056)
         _data_dir = str(self.args.get("data_dir", "")).strip().rstrip("/") or _DEFAULT_DATA_DIR
         self._seen_jobs_path = os.path.join(_data_dir, "seen_job_keys.json")
         self._active_print_file = pathlib.Path(_data_dir) / "active_print.json"

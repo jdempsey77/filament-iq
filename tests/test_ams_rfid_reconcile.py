@@ -7751,3 +7751,29 @@ def test_unbound_preset_tray_skips_a_spool_of_another_product():
     picked = [w.get("value") for w in r._helper_writes if w.get("entity_id") == f"input_text.ams_slot_{slot}_spool_id"]
     assert "160" not in picked and not [p for p in sm.patches if p.get("spool_id") == 160]
     assert picked[-1:] == ["161"]
+
+
+# ── IN-2056: a tray set that gives up still reconciles, whatever the notify service ──
+class _GoneNotify(Exception):
+    pass
+
+
+@pytest.mark.parametrize("notify_service", ["mobile_app_YOUR_DEVICE", "mobile_app_gone"],
+                         ids=["placeholder", "missing-in-ha"])
+def test_a_tray_set_give_up_reconciles_even_when_the_push_cannot_go(notify_service):
+    """12-29 21:38: slot 5's give-up pushed to a notify service HA doesn't have; the ServiceException went out of
+    the scheduler callback, so the slot was never reconciled and the AppDaemon ready check failed every deploy."""
+    r = TestableReconcile(FakeSpoolman([], []), {"input_boolean.filament_iq_enabled": "on"}, args=_DEFAULT_ARGS)
+    r.notify_service = notify_service
+    calls, ran = [], []
+
+    def call_service(service, **kw):
+        calls.append(service)
+        if service.startswith("notify/"):
+            raise _GoneNotify(f"notify has no service {service}")
+    r.call_service = call_service
+    r._set_tray_end = lambda slot: None
+    r._run_reconcile = lambda reason, slots_filter=None, **kw: ran.append((reason, slots_filter))
+    r._set_tray_give_up(5, 152, "the tray didn't change")
+    assert ran == [("slot_assigned_slot_5", [5])]
+    assert "persistent_notification/create" in calls
