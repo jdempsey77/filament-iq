@@ -7860,3 +7860,79 @@ def test_another_depleted_chip_in_the_slot_pushes_again():
     r._run_reconcile("poll_2")
     r._run_reconcile("poll_3")
     assert len(_blocked(r)) == 2, r._pushes
+
+
+# ── IN-2056 (chat 11:21): the tray-set give-up push goes once per slot and cause, not on every failed bind ──
+def _give_up_app():
+    r = TestableReconcile(FakeSpoolman([], []), {"input_boolean.filament_iq_enabled": "on"}, args=_DEFAULT_ARGS)
+    r.notify_service = "mobile_app_test"
+    r._pushes, r._bells = [], []
+    plain = r.call_service
+
+    def call_service(service, **kw):
+        if service.startswith("notify/"):
+            r._pushes.append(kw.get("message", ""))
+        if service == "persistent_notification/create":
+            r._bells.append(kw.get("notification_id"))
+        plain(service, **kw)
+    r.call_service = call_service
+    r._set_tray_end = lambda slot: None
+    r._run_reconcile = lambda reason, slots_filter=None, **kw: None
+    return r
+
+
+def _confirm(r, slot, spool_id):
+    """One read-back that matches: _set_tray_poll's CONFIRMED branch."""
+    fields = {"tray_info_idx": "Pa702881", "tray_type": "PLA", "tray_color": "C5C912FF"}
+    r._state_map[f"input_text.ams_slot_{slot}_spool_id"] = str(spool_id)
+    tray = {"state": "valid", "attributes": {"filament_id": "Pa702881", "type": "PLA", "color": "#C5C912FF"}}
+    r._state_map[f"{r._tray_entity_by_slot[slot]}::all"] = tray
+    r._state_map[r._tray_entity_by_slot[slot]] = tray
+    r._finish_slot_assigned = lambda *a, **k: None
+    r._set_tray_pending()[slot] = "tok"
+    r._set_tray_poll({"slot": slot, "spool_id": spool_id, "fields": fields, "token": "tok", "tries": 1})
+
+
+WHY = "the printer did not show it within 60 s"
+
+
+def test_the_same_give_up_twice_pushes_once():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    r._set_tray_give_up(5, 152, WHY)
+    assert len(r._pushes) == 1, r._pushes
+    assert any("SET_TRAY_GIVE_UP_PUSH_SKIPPED slot=5" in m for m, _ in r._log_calls)
+    assert r._bells == ["filament_iq_set_tray_slot_5"] * 2, "the bell entry is still updated on the skipped push"
+
+
+def test_another_spool_or_cause_pushes_again():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    r._set_tray_give_up(5, 153, WHY)
+    r._set_tray_give_up(5, 153, "a print started before the printer showed it")
+    assert len(r._pushes) == 3, r._pushes
+
+
+def test_a_confirmed_set_lets_the_next_give_up_push():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    _confirm(r, 5, 152)
+    assert any("SET_TRAY_CONFIRMED slot=5" in m for m, _ in r._log_calls)
+    r._set_tray_give_up(5, 152, WHY)
+    assert len(r._pushes) == 2, r._pushes
+
+
+def test_a_give_up_push_that_did_not_go_is_tried_at_the_next_give_up():
+    r = _give_up_app()
+    r.notify_service = ""
+    r._set_tray_give_up(5, 152, WHY)
+    r.notify_service = "mobile_app_test"
+    r._set_tray_give_up(5, 152, WHY)
+    assert len(r._pushes) == 1, r._pushes
+
+
+def test_each_slot_has_its_own_give_up_push():
+    r = _give_up_app()
+    r._set_tray_give_up(5, 152, WHY)
+    r._set_tray_give_up(6, 152, WHY)
+    assert len(r._pushes) == 2, r._pushes

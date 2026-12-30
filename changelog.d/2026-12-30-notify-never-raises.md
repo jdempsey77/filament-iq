@@ -12,6 +12,10 @@
   - It pushes once for that chip in that slot, counted only when the push went out.
   - Any other outcome for the slot (taken out, rebound, another chip) lets the next one push.
   - An AppDaemon restart pushes once more.
+- **"Tray not set" pushes once per slot, spool and cause.** A tray the printer won't set (today slot 5, the AMS HT) gave up on every bind and pushed each time.
+  - The same give-up again now updates the bell and pushes nothing, until a tray set confirms on that slot.
+  - Another spool or another cause pushes.
+  - A push that didn't go is tried at the next give-up.
 
 ### Changed
 - Tests use `mobile_app_test_phone` where they need a configured service. Three tests that checked an app's own "notify failed" line now check `fiq_notify`'s.

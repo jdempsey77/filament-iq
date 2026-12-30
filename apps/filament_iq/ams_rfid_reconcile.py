@@ -1181,6 +1181,12 @@ class AmsRfidReconcile(FilamentIQBase):
         if validation_mode:
             self._log_validation_transcript(t)
 
+    def _set_tray_give_up_pushed(self) -> dict:
+        """IN-2056: slot -> (spool_id, why) of the give-up its push went out for (this run of AppDaemon)."""
+        if not hasattr(self, "_set_tray_give_up_pushed_for"):
+            self._set_tray_give_up_pushed_for = {}
+        return self._set_tray_give_up_pushed_for
+
     def _chip_depleted_pushed(self) -> dict:
         """IN-2056: slot -> tray_uuid of the depleted chip its 'Slot N blocked' push went out for (this run of
         AppDaemon; a restart pushes once more)."""
@@ -1274,6 +1280,7 @@ class AmsRfidReconcile(FilamentIQBase):
         attrs = tray.get("attributes", {}) if isinstance(tray, dict) else {}
         if self._tray_shows(attrs, kwargs["fields"], "filament_id"):
             self._set_tray_end(slot)
+            self._set_tray_give_up_pushed().pop(slot, None)    # IN-2056: a later give-up here is news again
             self.log(f"SET_TRAY_CONFIRMED slot={slot} spool_id={spool_id} tries={kwargs.get('tries')}", level="INFO")
             self._finish_slot_assigned(slot, spool_id, kwargs.get("sync_color_hex", ""))
             return
@@ -1285,14 +1292,22 @@ class AmsRfidReconcile(FilamentIQBase):
 
     def _set_tray_give_up(self, slot, spool_id, why):
         """No read-back: skip the colour sync and enroll (a stale tray must not repaint the spool or sign it),
-        reconcile the slot, and push once with the action."""
+        reconcile the slot, and push once with the action. IN-2056: once per slot, spool and cause: the same give-up
+        again (every bind on a tray the printer won't set) updates the bell and pushes nothing, until a set confirms
+        on that slot."""
         self._set_tray_end(slot)
         self.log(f"SET_TRAY_UNCONFIRMED slot={slot} spool_id={spool_id} why={why} -> no colour sync, no enroll",
                  level="WARNING")
-        self.fiq_notify("Filament IQ: tray not set",
-                        f"Slot {slot}: spool {spool_id} is bound, but {why}. Check the printer's tray, then bind "
-                        f"the spool again.", notification_id=f"filament_iq_set_tray_slot_{slot}", push=True,
-                        tag=f"filament_iq_set_tray_slot_{slot}")
+        title = "Filament IQ: tray not set"
+        message = (f"Slot {slot}: spool {spool_id} is bound, but {why}. Check the printer's tray, then bind "
+                   f"the spool again.")
+        nid = f"filament_iq_set_tray_slot_{slot}"
+        if self._set_tray_give_up_pushed().get(slot) == (spool_id, why):
+            self.log(f"SET_TRAY_GIVE_UP_PUSH_SKIPPED slot={slot} spool_id={spool_id}: already pushed for this cause",
+                     level="INFO")
+            self.fiq_notify(title, message, notification_id=nid)
+        elif self.fiq_notify(title, message, notification_id=nid, push=True, tag=nid):
+            self._set_tray_give_up_pushed()[slot] = (spool_id, why)
         self._run_reconcile(f"slot_assigned_slot_{slot}", slots_filter=[slot])
 
     # ---- IN-1052 S7a: guarded bind / unbind -------------------------------------------------------------------------
