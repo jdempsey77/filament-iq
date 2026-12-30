@@ -7777,3 +7777,86 @@ def test_a_tray_set_give_up_reconciles_even_when_the_push_cannot_go(notify_servi
     r._set_tray_give_up(5, 152, "the tray didn't change")
     assert ran == [("slot_assigned_slot_5", [5])]
     assert "persistent_notification/create" in calls
+
+
+# ── IN-2056 gate (#146): 'Slot N blocked' pushes once per chip, not every safety poll ──
+_DEPLETED_UUID = "D1E2F3A4BBCCDDEE00112233AABBCCDD"
+_OTHER_DEPLETED_UUID = "A0A1A2A3BBCCDDEE00112233AABBCCDD"
+
+
+def _depleted_chip_app():
+    sm = FakeSpoolman([_spool(62, lot_nr=_DEPLETED_UUID, location="Empty"),
+                       _spool(63, lot_nr=_OTHER_DEPLETED_UUID, location="Empty")], [_bambu_filament()])
+    state_map = {}
+    for s in range(1, 7):
+        for h in ("spool_id", "expected_spool_id"):
+            state_map[f"input_text.ams_slot_{s}_{h}"] = "0"
+        for h in ("status", "tray_signature", "unbound_reason"):
+            state_map[f"input_text.ams_slot_{s}_{h}"] = ""
+    r = TestableReconcile(sm, state_map, args=_DEFAULT_ARGS)
+    r.notify_service = "mobile_app_test"
+    r._pushes, r._refuse = [], False
+    plain = r.call_service
+
+    def call_service(service, **kw):
+        if service.startswith("notify/"):
+            if r._refuse:
+                raise RuntimeError("HA has no such notify service")
+            r._pushes.append(kw.get("title", ""))
+        plain(service, **kw)
+    r.call_service = call_service
+    _load_slot2(r, _DEPLETED_UUID)
+    return r
+
+
+def _load_slot2(r, tray_uuid):
+    for s in range(1, 7):
+        if s == 2 and tray_uuid:
+            attrs, state = {"tag_uid": "BBCCDDEE", "tray_uuid": tray_uuid, "type": "PLA", "color": "ff0000",
+                            "name": "Bambu PLA", "filament_id": "bambu", "tray_weight": 1000, "remain": 50}, "valid"
+        else:
+            attrs, state = {"tag_uid": "", "type": "", "color": "", "name": "", "filament_id": "",
+                            "tray_weight": 0, "remain": 0}, "empty"
+        r._state_map[_tray_entity(s)] = {"attributes": attrs, "state": state}
+        r._state_map[f"{_tray_entity(s)}::all"] = {"attributes": attrs, "state": state}
+
+
+def _blocked(r):
+    return [t for t in r._pushes if "Slot 2 blocked" in t]
+
+
+def test_a_depleted_chip_left_in_a_slot_pushes_once_not_every_poll():
+    r = _depleted_chip_app()
+    for i in range(4):                                  # the 600 s safety poll, four times
+        r._run_reconcile(f"safety_poll_{i}")
+    assert len(_blocked(r)) == 1, r._pushes
+
+
+def test_a_refused_push_is_tried_again_and_then_not_repeated():
+    r = _depleted_chip_app()
+    r._refuse = True
+    r._run_reconcile("poll_1")
+    assert _blocked(r) == []
+    r._refuse = False
+    r._run_reconcile("poll_2")
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 1, r._pushes
+
+
+def test_the_chip_taken_out_and_put_back_pushes_again():
+    r = _depleted_chip_app()
+    r._run_reconcile("poll_1")
+    _load_slot2(r, "")                                  # the spool is taken out
+    r._run_reconcile("poll_2")
+    _load_slot2(r, _DEPLETED_UUID)                      # and put back later
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 2, r._pushes
+
+
+def test_another_depleted_chip_in_the_slot_pushes_again():
+    r = _depleted_chip_app()
+    r._run_reconcile("poll_1")
+    _load_slot2(r, _OTHER_DEPLETED_UUID)
+    r._run_reconcile("poll_2")
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 2, r._pushes

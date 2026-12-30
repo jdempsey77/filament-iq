@@ -1181,6 +1181,13 @@ class AmsRfidReconcile(FilamentIQBase):
         if validation_mode:
             self._log_validation_transcript(t)
 
+    def _chip_depleted_pushed(self) -> dict:
+        """IN-2056: slot -> tray_uuid of the depleted chip its 'Slot N blocked' push went out for (this run of
+        AppDaemon; a restart pushes once more)."""
+        if not hasattr(self, "_chip_depleted_pushed_for"):
+            self._chip_depleted_pushed_for = {}
+        return self._chip_depleted_pushed_for
+
     def _set_tray_pending(self) -> dict:
         """slot -> token of the newest wait; an older wait for the slot sees a different token and stops."""
         if not hasattr(self, "_set_tray_tokens"):
@@ -1633,6 +1640,9 @@ class AmsRfidReconcile(FilamentIQBase):
 
             tray_state_str = str(tray.get("state", "")).strip().lower() if isinstance(tray, dict) else ""
             tray_empty = tray_is_empty(tray_state_str, attrs)
+            # IN-2056: the chip the 'Slot N blocked' push went for; kept only by that branch below, so any other
+            # outcome for this slot (taken out, rebound, another chip) lets the next one push
+            chip_pushed_for = self._chip_depleted_pushed().pop(slot, None)
 
             t = {
                 "slot": slot,
@@ -2682,8 +2692,11 @@ class AmsRfidReconcile(FilamentIQBase):
                             self._set_helper(f"input_text.ams_slot_{slot}_status", status)
                             self._apply_unbound_reason(slot, t, tray_meta, tag_uid, tray_empty, tray_state_str, tray_uuid=tray_uuid)
                             self._notify_unbound_rfid_no_shelf(slot, tag_uid, tray_meta)
-                            try:
-                                self.fiq_notify(
+                            # IN-2056: once per chip in this slot, not on every safety poll; a push that didn't go
+                            # is tried at the next reconcile
+                            if chip_pushed_for == tray_uuid:
+                                self._chip_depleted_pushed()[slot] = tray_uuid
+                            elif self.fiq_notify(
                                     f"Filament IQ — Slot {slot} blocked",
                                     (
                                         f"Slot {slot}: RFID chip belongs to a depleted spool {all_owner_ids}. "
@@ -2692,12 +2705,11 @@ class AmsRfidReconcile(FilamentIQBase):
                                     push=True,
                                     push_service=self.notify_service,
                                     tag=f"ams_bind_slot_{slot}",
-                                )
-                            except Exception as exc:
-                                self.log(
-                                    f"RFID_CHIP_DEPLETED_NOTIFY_FAILED slot={slot}: {exc}",
-                                    level="WARNING",
-                                )
+                            ):
+                                self._chip_depleted_pushed()[slot] = tray_uuid
+                            else:
+                                self.log(f"RFID_CHIP_DEPLETED_NOTIFY_FAILED slot={slot}: not sent, tried again at "
+                                         f"the next reconcile", level="WARNING")
                             self._active_run["validation_transcripts"].append(t)
                             if validation_mode:
                                 self._log_validation_transcript(t)
