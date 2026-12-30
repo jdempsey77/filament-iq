@@ -11,6 +11,7 @@
 - **"Slot N blocked" pushes once per chip.** A depleted spool's RFID chip left in a slot no longer pushes on every 600 s safety poll, day and night, now that pushes are delivered.
   - It pushes once for that chip in that slot, counted only when the push went out.
   - Any other outcome for the slot (taken out, rebound, another chip) lets the next one push.
+  - A tray that reads unavailable or unknown (a printer or connection drop) keeps the record, so the same chip doesn't push again when the printer comes back.
   - An AppDaemon restart pushes once more.
 - **"Tray not set" pushes once per slot, spool and cause.** A tray the printer won't set (today slot 5, the AMS HT) gave up on every bind and pushed each time.
   - The same give-up again now updates the bell and pushes nothing, until a tray set confirms on that slot.

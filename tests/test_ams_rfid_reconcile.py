@@ -7936,3 +7936,16 @@ def test_each_slot_has_its_own_give_up_push():
     r._set_tray_give_up(5, 152, WHY)
     r._set_tray_give_up(6, 152, WHY)
     assert len(r._pushes) == 2, r._pushes
+
+
+@pytest.mark.parametrize("unreadable", ["unavailable", "unknown"])
+def test_a_tray_that_reads_unavailable_keeps_the_blocked_record(unreadable):
+    """Gate on #206: a printer or connection drop is not a change in the slot; the same chip must not push again."""
+    r = _depleted_chip_app()
+    r._run_reconcile("poll_1")
+    for key in (_tray_entity(2), f"{_tray_entity(2)}::all"):
+        r._state_map[key] = {"attributes": {}, "state": unreadable}
+    r._run_reconcile("poll_2")
+    _load_slot2(r, _DEPLETED_UUID)                      # the printer is back, the same chip still in the slot
+    r._run_reconcile("poll_3")
+    assert len(_blocked(r)) == 1, r._pushes

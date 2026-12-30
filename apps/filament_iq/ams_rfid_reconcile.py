@@ -1656,8 +1656,12 @@ class AmsRfidReconcile(FilamentIQBase):
             tray_state_str = str(tray.get("state", "")).strip().lower() if isinstance(tray, dict) else ""
             tray_empty = tray_is_empty(tray_state_str, attrs)
             # IN-2056: the chip the 'Slot N blocked' push went for; kept only by that branch below, so any other
-            # outcome for this slot (taken out, rebound, another chip) lets the next one push
-            chip_pushed_for = self._chip_depleted_pushed().pop(slot, None)
+            # outcome for this slot (taken out, rebound, another chip) lets the next one push. A tray that can't be
+            # read (printer or connection drop) says nothing about the slot: the record stays as it is.
+            if tray_state_str in ("unknown", "unavailable", ""):
+                chip_pushed_for = self._chip_depleted_pushed().get(slot)
+            else:
+                chip_pushed_for = self._chip_depleted_pushed().pop(slot, None)
 
             t = {
                 "slot": slot,
