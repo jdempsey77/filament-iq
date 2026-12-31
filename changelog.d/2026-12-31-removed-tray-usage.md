@@ -1,0 +1,4 @@
+### Fixed
+- A spool pulled out of its slot mid-print is charged its slicer grams, not its whole remaining (IN-2072). A tray with no filament reads type `Empty` on the P1S, never a blank type, and the usage app took that as the slot's material: the bound spool's Spoolman material never stood in, the 3MF filament could not match the slot, and the spool was charged as depleted (`3mf_depleted`) and moved to Empty. The placeholder type is now dropped the way the `#00000000` colour is (IN-1497), so a removed tray takes the same Spoolman fallback as a blank one. A real type an empty tray still reports is kept.
+  - A real run-out is still told apart by the two-signal rule (IN-1805): the tray went Empty while its slot was feeding, or the runout split handled it.
+  - Harness scenarios 15c and 15d pass and lose their strict xfail.
