@@ -1,0 +1,73 @@
+{
+ "id": "26_bot_bind_live_untyped_tray",
+ "title": "The bot binds a new non-Bambu spool onto the live untyped tray, through to SET_TRAY (P1 12-31)",
+ "notes": "Live 12-31 00:11: a new non-Bambu spool in slot 3 (AMS 2 Pro), printer idle, no filament set on the tray. The tray read exactly: state Empty, type Empty, name Empty, empty true, exists true, filament_id \"\", color #00000000, remain -1, tag_uid \"\", tray_uuid \"\" (event untyped). 'bind spool 113 to slot 3' answered 'slot 3 tray and spool differ. Tray: #000000 Empty. Spoolman #113: ...': print-ops compared the spool with the tray's Empty / 000000 as if it were a filament, and the blank (not all-zero) tag ids missed its non-RFID tolerance. Correct (print-ops #377): an untyped tray isn't compared; the bind goes through ops-bot, print-ops, Filament IQ's bind, then bambu_lab.set_filament, and the fake printer lands it on the tray as the real one does, so slot 3 reads type PLA (the Bambu type Filament IQ sends for PLA+) and the spool's colour. The bot speaks at t=60, after the 20 s rfid_pending window the tray change opened (26b covers inside it).",
+ "print_ops": true,
+ "ops_bot": true,
+ "reconcile": true,
+ "settle_s": 700,
+ "spools": [
+  {
+   "spool_id": 113,
+   "material": "PLA+",
+   "color": "F0C040",
+   "filament_db_id": 213,
+   "name": "Fake PLA+ Yellow",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "untyped",
+   "slot": 3
+  },
+  {
+   "t": 60,
+   "event": "ops_bot_say",
+   "say": "bind spool 113 to slot 3"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "helpers": {
+   "3": {
+    "spool_id": "113"
+   }
+  },
+  "location": {
+   "113": "AMS1_Slot3"
+  },
+  "tray": {
+   "3": {
+    "type": "PLA",
+    "color": "#F0C040FF",
+    "empty": "False"
+   }
+  },
+  "service_counts": {
+   "bambu_lab/set_filament": 1
+  },
+  "logs_absent": [
+   "NONRFID_EMPTY_TRAY_CLEAR"
+  ],
+  "no_write": {
+   "113": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 3"
+  ],
+  "bot_replies": [
+   {
+    "state": "ok"
+   }
+  ]
+ }
+}

@@ -1,0 +1,84 @@
+{
+ "id": "26c_untyped_bambu_tag_read_enrolls",
+ "title": "A Bambu spool reads untyped until its tag is read: the bot says to wait, then reconcile enrolls the tag itself (P1 12-31)",
+ "notes": "The other branch of 26b. A new Bambu PLA Basic Black spool goes into slot 3: for its first seconds the tray is the live untyped tray (event untyped), and Filament IQ's 20 s rfid_pending window opens. At t=5 the bot is asked to bind spool 78: correct (print-ops #377) is 'still reading slot 3's tag', nothing sent. At t=15 the AMS reads the tag (RFID attributes as in 21c, fake tag ids) and reconcile auto-enrolls it into 78 (the only unenrolled spool of that Bambu filament) and binds the slot itself. An RFID tray is never SET, so no bambu_lab.set_filament. Before #377 the bot's answer is 'tray and spool differ. Tray: #000000 Empty'.",
+ "print_ops": true,
+ "ops_bot": true,
+ "reconcile": true,
+ "spools": [
+  {
+   "spool_id": 78,
+   "material": "PLA",
+   "color": "000000",
+   "filament_db_id": 178,
+   "name": "Bambu PLA Basic Black",
+   "external_id": "GFA00",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "untyped",
+   "slot": 3
+  },
+  {
+   "t": 5,
+   "event": "ops_bot_say",
+   "say": "bind spool 78 to slot 3"
+  },
+  {
+   "t": 15,
+   "event": "tray",
+   "slot": 3,
+   "state": "Bambu PLA Basic",
+   "attributes": {
+    "empty": false,
+    "exists": true,
+    "tag_uid": "A1B2C3D4E5F60708",
+    "tray_uuid": "0123456789ABCDEF0123456789ABCDEF",
+    "filament_id": "GFA00",
+    "type": "PLA",
+    "color": "#000000FF",
+    "name": "Bambu PLA Basic",
+    "remain": 100,
+    "tray_weight": 1000
+   }
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [
+   {
+    "why_has": "still reading slot 3's tag"
+   }
+  ],
+  "helpers": {
+   "3": {
+    "spool_id": "78"
+   }
+  },
+  "location": {
+   "78": "AMS1_Slot3"
+  },
+  "service_counts": {
+   "bambu_lab/set_filament": 0
+  },
+  "logs_present": [
+   "RFID_AUTO_ENROLLED slot=3 spool_id=78"
+  ],
+  "no_write": {
+   "78": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "rfid",
+   "slot 3"
+  ]
+ }
+}

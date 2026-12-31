@@ -1,0 +1,62 @@
+{
+ "id": "26d_bot_bind_tray_unavailable",
+ "title": "Bot bind while the tray sensor reads unavailable (printer offline) is refused with nothing sent (P1 12-31)",
+ "notes": "The tray state HA shows while the printer or its integration is offline: state unavailable, no tray attributes. Not a filament and not proof of a spool, so the bot's bind onto slot 3 must be refused before anything is sent, and spool 113 stays on the Shelf. Guards the untyped fix (print-ops #377) from widening to a tray it can't read. Today print-ops answers with its empty-tray words ('still shows slot 3 as empty ... push the filament in'), which is safe but not what happened; the scenario pins only the refusal.",
+ "print_ops": true,
+ "ops_bot": true,
+ "reconcile": true,
+ "spools": [
+  {
+   "spool_id": 113,
+   "material": "PLA+",
+   "color": "F0C040",
+   "filament_db_id": 213,
+   "name": "Fake PLA+ Yellow",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 3,
+   "state": "unavailable",
+   "replace": true,
+   "attributes": {}
+  },
+  {
+   "t": 60,
+   "event": "ops_bot_say",
+   "say": "bind spool 113 to slot 3"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [
+   {
+    "state": "refused"
+   }
+  ],
+  "helpers": {
+   "3": {
+    "spool_id": "0"
+   }
+  },
+  "location": {
+   "113": "Shelf"
+  },
+  "service_counts": {
+   "bambu_lab/set_filament": 0
+  },
+  "no_write": {
+   "113": [
+    "any"
+   ]
+  },
+  "alerts_allowed": [
+   "slot 3"
+  ]
+ }
+}

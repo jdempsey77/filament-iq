@@ -89,7 +89,13 @@ Events: `print_start` (task name, gcode file, print weight, status prepare → r
 (`status`: finish, failed, cancelled, ...), `idle`. IN-1804 adds:
 - `remove` (`slot`): the spool is pulled out. The tray reads Empty with zero tag/uuid, no colour, type or name, as
   ha-bambulab resolves a bare tray report; the active tray is not touched (unlike `runout`).
-- `tray` (`slot`, `attributes`, optional `state`): set any tray attributes directly (tag_uid, tray_uuid, empty, ...).
+- `tray` (`slot`, `attributes`, optional `state`, `replace`): set any tray attributes directly (tag_uid, tray_uuid,
+  empty, ...); `"replace": true` drops every other attribute (an `unavailable` sensor has none).
+- `untyped` (`slot`, 1-7): a spool is in and no filament is set (a non-RFID spool never set, or a Bambu spool before
+  its tag is read). The tray reads exactly what the live P1S reported on 12-31 (`UNTYPED_TRAY`): state `Empty`, type
+  and name `Empty`, `empty: true`, `exists: true`, `filament_id` / `tag_uid` / `tray_uuid` blank (not zeros),
+  colour `#00000000`, remain -1. All-zero tag ids are a non-RFID tray with a filament set, which print-ops tolerates;
+  faking the untyped tray with them hid the 12-31 bind bug.
 - `restart` (optional `down_s`, default 30): AppDaemon restarts. Every app loses its listeners, timers and memory;
   `down_s` seconds pass with no app running; then each app is built again and `initialize()` runs, rehydrating from
   `data_dir` and HA's helpers. HA's states and Spoolman are untouched.
@@ -107,6 +113,8 @@ IN-1871 grows the harness into the whole print path, so a print bug Jerry hits b
 - **A fake printer** (`FakePrinter`). A non-RFID tray has no tag, so the printer shows the filament last SET on it
   and keeps showing it through a swap (IN-1848): `printer.last_set` per slot. `bambu_lab.set_filament` lands on the
   tray `printer_set_delay_s` (3) seconds later, as the printer's report does, so reconcile's read-back runs for real.
+  It lands on a tray that holds a spool: `exists: true` (an untyped tray included, which then reads the type and
+  colour sent, `empty: false`), or without `exists`, not empty. Never on `exists: false`.
 - **AppDaemon's lost state cache.** `ha_restart` with `cache_lost: true` is the live 12-19 14:06 case: the apps see no
   entity (get_state None, entity_exists False, no state_changed callback) while HA's services still work. An AppDaemon
   `restart` loads the cache again.

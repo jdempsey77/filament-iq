@@ -58,6 +58,12 @@ SLOT_LOCATION = {1: "AMS1_Slot1", 2: "AMS1_Slot2", 3: "AMS1_Slot3", 4: "AMS1_Slo
                  6: "AMS129_Slot1", 7: "AMS130_Slot1", 8: "External"}
 NO_TAG = "0000000000000000"
 NO_UUID = "0" * 32
+# P1 12-31: a loaded tray with no filament set (a non-RFID spool never set, or a Bambu spool before its tag is read),
+# exactly as the live P1S reported it (state Empty). Blank tag ids, not the all-zero NO_TAG / NO_UUID of a non-RFID
+# tray with a filament set: print-ops tolerates the zeros (is_non_rfid), so a zero fake hid the live bug.
+UNTYPED_STATE = "Empty"
+UNTYPED_TRAY = {"type": "Empty", "name": "Empty", "empty": True, "exists": True, "filament_id": "",
+                "color": "#00000000", "remain": -1, "tag_uid": "", "tray_uuid": ""}
 ALERT_SERVICES = ("persistent_notification/create", "script/notify_jerry")
 # The end-of-print summary push (_send_notification) is routine, not an alert.
 SUMMARY_TITLES = ("\u2705 Print Complete", "\u274c Print Failed", "\u26a0\ufe0f Print Cancelled")
@@ -404,6 +410,13 @@ class FakePrinter:
         self.last_set = {}          # slot -> {"type", "color", "filament_id", "name"}
         self.set_calls = []         # {"slot", "fields", "t"}
 
+    @staticmethod
+    def holds_spool(attrs):
+        """Does the tray hold a spool, so a SET lands on it? `exists` decides when reported (a loaded untyped tray
+        reads empty: true with exists: true, and the real printer sets it); without it, not empty."""
+        exists = attrs.get("exists")
+        return exists if isinstance(exists, bool) else not attrs.get("empty", True)
+
     def remember(self, slot, attrs):
         self.last_set[slot] = {k: attrs.get(k, "") for k in self.FIELDS}
 
@@ -420,8 +433,8 @@ class FakePrinter:
         def land(_kw):
             self.last_set[slot] = dict(shown)
             ent = tray_entity(slot)
-            if not self.ha.entities.get(ent, {}).get("attributes", {}).get("empty", True):
-                self.ha.set(ent, shown["name"], dict(shown))
+            if self.holds_spool(self.ha.entities.get(ent, {}).get("attributes", {})):
+                self.ha.set(ent, shown["name"], dict(shown, empty=False))
 
         self.ha.run_in(None, land, self.set_delay_s, {})
 
@@ -577,6 +590,11 @@ class Harness:
     def _empty_tray_attrs():
         return {"empty": True, "active": False, "tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": 0,
                 "tray_weight": 0, "remain_enabled": True, "color": "#00000000", "type": "", "name": ""}
+
+    @staticmethod
+    def _untyped_tray_attrs():
+        """A spool is in but no filament is set: the live P1S tray (UNTYPED_TRAY), not the empty one above."""
+        return dict(UNTYPED_TRAY)
 
     def _load_slot(self, s):
         slot = int(s["slot"])
@@ -858,8 +876,14 @@ class Harness:
 
     def _ev_tray(self, ev):
         # IN-1804: set any tray attributes directly (remain, tag_uid, tray_uuid, empty, ...); `state` too.
+        # "replace": true drops every other attribute (an unavailable sensor has none).
         attrs = dict(ev.get("attributes") or {})
-        self.ha.set(tray_entity(int(ev["slot"])), ev.get("state"), attrs)
+        self.ha.set(tray_entity(int(ev["slot"])), ev.get("state"), attrs, replace_attributes=bool(ev.get("replace")))
+
+    def _ev_untyped(self, ev):
+        # P1 12-31: a spool goes into `slot` (1-7) and no filament is set on it: the tray reads exactly what the live
+        # P1S reported (UNTYPED_TRAY), every other attribute dropped.
+        self.ha.set(tray_entity(int(ev["slot"])), UNTYPED_STATE, self._untyped_tray_attrs(), replace_attributes=True)
 
     def _ev_remove(self, ev):
         # IN-1804: the spool is pulled out of the slot. The tray reads Empty with zero tag/uuid and no filament
@@ -918,7 +942,7 @@ class Harness:
         "runout": _ev_runout, "offline": _ev_offline, "online": _ev_online, "pause": _ev_print_state,
         "resume": _ev_print_state, "idle": _ev_print_state, "end": _ev_end, "restart": _ev_restart,
         "ha_restart": _ev_ha_restart, "load": _ev_load, "bind": _ev_bind_request, "unbind": _ev_bind_request,
-        "tray": _ev_tray, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "bot_unbind": _ev_bot_unbind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
+        "tray": _ev_tray, "untyped": _ev_untyped, "remove": _ev_remove, "bot_bind": _ev_bot_bind, "bot_unbind": _ev_bot_unbind, "printer_error": _ev_printer_error, "print_card": _ev_print_card,
         "ops_bot_say": _ev_ops_bot_say,
         "printer_integration": _ev_printer_integration,
     }
