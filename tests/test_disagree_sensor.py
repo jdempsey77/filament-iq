@@ -51,7 +51,7 @@ def test_the_sensor_lists_each_open_record(tmp_path):
     app = _app(tmp_path)
     app._note_disagree(99, REASON_GAUGE, slot=1, gauge_g=420.0, spoolman_g=800.0, tray_uuid="A" * 32)
     entity, kw = app._published[-1]
-    assert entity == "sensor.filament_iq_disagree" and kw["state"] == 1
+    assert entity == "sensor.filament_iq_disagree" and kw["state"] == "1"
     r = kw["attributes"]["records"][0]
     assert (r["spool_id"], r["slot"], r["gauge_g"], r["spoolman_g"], r["owed_g"]) == (99, 1, 420.0, 800.0, 0.0)
     assert r["reasons"] == ["gauge_vs_spoolman"] and r["since"] == T0.isoformat() and r["waiting_on"]
@@ -64,7 +64,7 @@ def test_the_sensor_goes_to_zero_when_the_record_closes(tmp_path):
     app._disagree_apply(1, 99, {"rule": "R3", "set_remaining_g": None, "charge_g": 0.0, "dropped_owed_g": 0.0,
                                 "why": "test"})
     entity, kw = app._published[-1]
-    assert kw["state"] == 0 and kw["attributes"]["records"] == [] and kw["attributes"]["slots"] == {}
+    assert kw["state"] == "0" and kw["attributes"]["records"] == [] and kw["attributes"]["slots"] == {}
 
 
 def test_a_publish_failure_is_logged_not_raised(tmp_path):
@@ -98,7 +98,7 @@ def test_slots_lists_only_spools_still_in_their_slot(tmp_path):
     app._state_map["input_text.ams_slot_1_spool_id"] = "55"
     app._publish_disagree()
     kw = app._published[-1][1]
-    assert kw["state"] == 2 and kw["attributes"]["slots"] == {"1": 55}
+    assert kw["state"] == "2" and kw["attributes"]["slots"] == {"1": 55}
     app._state_map["input_text.ams_slot_1_spool_id"] = "0"
     app._publish_disagree()
     assert app._published[-1][1]["attributes"]["slots"] == {}
@@ -113,3 +113,14 @@ def test_start_up_publishes_the_sensor():
     src = whole[start:whole.index("\n    def ", start + 10)]
     assert "self._publish_disagree()" in src
     assert src.index("self._publish_disagree()") > src.index("self._disagree_tick")
+
+
+def test_no_open_record_still_sends_a_state(tmp_path):
+    # IN-1896: with nothing open (the usual case) the state was the int 0. AppDaemon drops a falsy state from its
+    # POST, HA answered 400 to attributes alone, and sensor.filament_iq_disagree never existed. The state is text.
+    app = _app(tmp_path)
+    app._publish_disagree()
+    entity, kw = app._published[-1]
+    assert entity == "sensor.filament_iq_disagree"
+    assert kw["state"] == "0" and kw["state"]                 # present and truthy: it survives AppDaemon's check
+    assert kw["attributes"]["records"] == [] and kw["attributes"]["slots"] == {}
