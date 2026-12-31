@@ -161,6 +161,7 @@ FULL_GAUGE_USED_MIN_G = 2.0  # IN-1170 B: a gauge at 100% while Spoolman shows m
 
 # tag_uid values that indicate non-RFID (no chip or empty)
 EMPTY_TRAY_COLOR = "00000000"   # IN-1497: the colour ha-bambulab reports for a tray with no filament (RGBA, alpha 0)
+EMPTY_TRAY_TYPE = "empty"       # IN-2072: the type a tray with no filament reports (S1/S3/S14/S21/S22), never blank
 _INVALID_TAG_UIDS = frozenset({"", "0000000000000000", "unknown", "unavailable"})
 
 
@@ -3587,6 +3588,10 @@ class AmsPrintUsageSync(FilamentIQBase):
                 if empty and str(tray_color).strip().lstrip("#") == EMPTY_TRAY_COLOR:
                     tray_color = ""
                 tray_type = self.get_state(entity, attribute="type") or ""
+                # IN-2072: likewise its type. A removed tray reads type "Empty", never blank (README "Tray states").
+                # "Empty" is no material: read as one it blocks the Spoolman fallback, and the 3MF can't match the slot.
+                if str(tray_type).strip().lower() == EMPTY_TRAY_TYPE:
+                    tray_type = ""
                 color = normalize_color_hex(tray_color)
                 material = normalize_material(tray_type)
 
