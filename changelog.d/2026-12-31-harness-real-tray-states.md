@@ -15,6 +15,3 @@
   - **27b (S12/S13):** a bind's SET leaves Generic PLA with zero ids, and the bind holds. This one runs in filament-iq's own CI.
   - **27c (S14):** an empty HT tray with no `exists`.
   - **27d (S23):** a print from the external Generic TPU spool.
-
-### Known wrong (strict xfail)
-- 15c and 15d are xfail under IN-2072. With the real removed tray (type `Empty`, not blank), the usage app reads the slot's material as `EMPTY`. Its IN-1497 fallback swaps the empty tray's colour for Spoolman's but not its type. So a spool pulled out mid-print is charged as depleted (`3mf_depleted`) and marked Empty.
