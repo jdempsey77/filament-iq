@@ -83,18 +83,19 @@ Plain JSON (no YAML dependency in CI). The `//` comments below are for explanati
 
 Events: `print_start` (task name, gcode file, print weight, status prepare → running, active tray; optional
 `slots` to load spools between prints), `active_slot`, `rfid` (tray remain %), `progress` (%), `runout`
-(`slot`, optional `to`: the tray reads Empty; by default it also drops its tag/uuid to zeros and its colour to
-`#00000000`, `keep_tag` / `keep_filament_info` keep them; the active tray reads none, then `to`),
+(`slot`, optional `to`: the tray reads S3 below, Empty with `exists: false`, blank tag/uuid and colour
+`#00000000`; `keep_tag` / `keep_filament_info` keep them; the active tray reads none, then `to`),
 `offline` / `online` (print status and active tray unavailable, then back), `pause` / `resume`, `end`
 (`status`: finish, failed, cancelled, ...), `idle`. IN-1804 adds:
-- `remove` (`slot`): the spool is pulled out. The tray reads Empty with zero tag/uuid, no colour, type or name, as
-  ha-bambulab resolves a bare tray report; the active tray is not touched (unlike `runout`).
+- `remove` (`slot`): the spool is pulled out. The tray reads S3 (Empty, `exists: false`, blank tag/uuid, type and
+  name `Empty`, int numbers); the active tray is not touched (unlike `runout`).
 - `tray` (`slot`, `attributes`, optional `state`, `replace`): set any tray attributes directly (tag_uid, tray_uuid,
   empty, ...); `"replace": true` drops every other attribute (an `unavailable` sensor has none).
 - `untyped` (`slot`, 1-7): a spool is in and no filament is set (a non-RFID spool never set, or a Bambu spool before
-  its tag is read). The tray reads exactly what the live P1S reported on 12-31 (`UNTYPED_TRAY`): state `Empty`, type
-  and name `Empty`, `empty: true`, `exists: true`, `filament_id` / `tag_uid` / `tray_uuid` blank (not zeros),
-  colour `#00000000`, remain -1. All-zero tag ids are a non-RFID tray with a filament set, which print-ops tolerates;
+  its tag is read). The tray reads exactly what the live P1S reported on 12-31 (`UNTYPED_TRAY`, S1 below): state
+  `Empty`, type and name `Empty`, `empty: true`, `exists: true`, `filament_id` / `tag_uid` / `tray_uuid` blank (not
+  zeros), colour `#00000000`, remain -1. That is also an empty slot 20-60 s after it emptied: no attribute tells them
+  apart. A seeded empty tray reads S3 (`exists: false`); a scenario may set `"empty_exists": true` for S1. All-zero tag ids are a non-RFID tray with a filament set, which print-ops tolerates;
   faking the untyped tray with them hid the 12-31 bind bug.
 - `restart` (optional `down_s`, default 30): AppDaemon restarts. Every app loses its listeners, timers and memory;
   `down_s` seconds pass with no app running; then each app is built again and `initialize()` runs, rehydrating from
@@ -113,8 +114,10 @@ IN-1871 grows the harness into the whole print path, so a print bug Jerry hits b
 - **A fake printer** (`FakePrinter`). A non-RFID tray has no tag, so the printer shows the filament last SET on it
   and keeps showing it through a swap (IN-1848): `printer.last_set` per slot. `bambu_lab.set_filament` lands on the
   tray `printer_set_delay_s` (3) seconds later, as the printer's report does, so reconcile's read-back runs for real.
-  It lands on a tray that holds a spool: `exists: true` (an untyped tray included, which then reads the type and
-  colour sent, `empty: false`), or without `exists`, not empty. Never on `exists: false`.
+  It lands on a tray that holds a spool: `exists: true` (an untyped tray included), or without `exists`, not empty.
+  Never on `exists: false`. Landed, the tray reads like the real one after a SET (S12 -> S13), over an RFID tray too:
+  name `Generic <type>` for a `GF..99` preset (else the type), the preset in `filament_id`, `tag_uid` 16 zeros and
+  `tray_uuid` 32 zeros, `empty: false`, attr `state` 3, `tray_weight` `"0"`, remain -3, then -1 9 s later.
 - **AppDaemon's lost state cache.** `ha_restart` with `cache_lost: true` is the live 12-19 14:06 case: the apps see no
   entity (get_state None, entity_exists False, no state_changed callback) while HA's services still work. An AppDaemon
   `restart` loads the cache again.
@@ -168,7 +171,8 @@ skipped, so filament-iq's own CI is unchanged until slice 3.
   `{"problem": null}` for no problem shown.
 - A shelf spool may carry `external_id` (Spoolman's filament external_id; live it's the Bambu id, e.g. GFA00).
 - Trays carry the attributes HA's Bambu sensor really has (`filament_id`, `exists`, ...). No invented ones: 21b exists
-  because print-ops read `tray_info_idx`, which the real sensor doesn't have (fixed in print-ops#369).
+  because print-ops read `tray_info_idx`, which the real sensor doesn't have (fixed in print-ops#369). The forms are
+  in "Tray states" below.
 
 ### The full chain in CI: `HARNESS_REQUIRE` (IN-1871 slice 3)
 
@@ -239,5 +243,52 @@ When today's code gets a scenario wrong, the scenario keeps its correct expectat
 block with the reason and an IN id. It runs as `xfail(strict=True)`: the fix that makes it pass fails the suite
 until the block is removed, so the fix PR proves itself. `pytest --runxfail` shows what each one gets today.
 The xfail scenarios are the open to-do list: 14, 15b, 16 and 17 (IN-1804) are Phase 2's write policy.
+
+## Tray states (the source of truth, IN-2072)
+
+What the P1S really reported, from a read-only sweep of HA's recorder. **The window is only 12-26 10:55 to 12-31
+01:34** (the recorder keeps 5 days): older behaviour, other firmware and an `unavailable` tray sensor were never seen.
+Re-sweep when the printer, its firmware or ha-bambulab changes. Ids are masked: `blank` = `""`, `zeros` = 16 / 32
+`0`s, `real` = a real tag (fake ones in scenarios). `fiq_harness.real_empty_tray` / `real_typed_tray` build these.
+
+Attribute facts:
+- No `tray_info_idx` attribute; the preset id is in `filament_id` (`tray_info_idx` is only the SET service's parameter).
+- The HA state is the `name`. Attr `state` is an int: 0 empty, 3 loaded (AMS and HT), 8 external spool.
+- Empty trays have int `bed_temp` / `dry_temp` / `dry_time` / `tray_weight` / nozzle temps, all 0; typed trays have
+  them as strings (`"0"`, `"1000"`, `"190"`); `k_value` is a float.
+- `remain` is -1 for untagged trays and often tagged ones, briefly -2 / -3 / -5 (S6, S8, S12).
+- `exists` is a bool on the AMS 2 Pro, and on the HT since the 12-29 15:39 HA restart (None before); the external spool
+  has none.
+
+| id | kind | HA state | type | empty | exists | unknown | attr state | tag_uid | tray_uuid | filament_id | remain | scenario |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| S1 | AMS2Pro | Empty | Empty | True | True | False | 0 | blank | blank | blank | -1 | 25-26c (untyped) |
+| S2 | AMS2Pro | PLA | PLA | False | True | False | 3 | zeros | zeros | GF:GFSNL02 | -1 | `load` (preset replay) |
+| S3 | AMS2Pro | Empty | Empty | True | False | False | 0 | blank | blank | blank | -1 | seed, `remove`, `runout`, 22 |
+| S4 | AMS2Pro | Bambu PLA Basic | PLA | False | True | False | 3 | real | real | GF:GFA00 | >=0 | 01, 21c, 26c |
+| S5 | AMS2Pro | PLA | PLA | False | True | False | 3 | zeros | zeros | user:P… | -1 | non-RFID `slots`, 19 |
+| S6 | AMS2Pro | PLA | PLA | False | True | False | 3 | real | real | GF:GFA10 | <-1 | not modelled (RFID read lost to a SET) |
+| S7 | AMS2Pro | Bambu PLA Basic | PLA | False | True | False | 3 | real | real | GF:GFA00 | -1 | 27 (right after the read) |
+| S8 | AMS2Pro | Bambu PLA Basic | PLA | False | True | False | 3 | real | real | GF:GFA00 | <-1 | not modelled (near-empty swing) |
+| S9 | AMS2Pro | PLA | PLA | False | True | False | 3 | real | real | GF:GFA10 | -1 | not modelled |
+| S10 | AMS2Pro | PLA | PLA | False | True | False | 3 | real | real | GF:GFA10 | >=0 | RFID `slots` |
+| S11 | AMS2Pro | ? | ? | False | True | True | 3 | zeros | zeros | blank | -1 | 27 |
+| S12 | AMS2Pro | Generic PLA | PLA | False | True | False | 3 | zeros | zeros | GF:GFL99 | <-1 | 26, 27b (after a SET) |
+| S13 | AMS2Pro | Generic PLA | PLA | False | True | False | 3 | zeros | zeros | GF:GFL99 | -1 | 26, 27b |
+| S14 | HT | Empty | Empty | True | None | False | 0 | blank | blank | blank | -1 | 27c |
+| S15 | HT | Bambu PLA Matte | PLA | False | None | False | 3 | real | real | GF:GFA01 | >=0 | not modelled |
+| S16 | HT | PLA | PLA | False | None | False | 3 | zeros | zeros | user:P… | >=0 | not modelled |
+| S17 | HT | PLA | PLA | False | None | False | 3 | zeros | zeros | user:P… | -1 | not modelled |
+| S18 | HT | PLA | PLA | False | True | False | 3 | zeros | zeros | user:P… | -1 | builder only, no scenario |
+| S19 | HT | Generic PETG | PETG | False | True | False | 3 | zeros | zeros | GF:GFG99 | -1 | builder only, no scenario |
+| S20 | HT | PETG | PETG | False | True | False | 3 | real | real | GF:GFG03 | >=0 | 23b |
+| S21 | HT | Empty | Empty | True | False | False | 0 | blank | blank | blank | -1 | 22b |
+| S22 | HT | Empty | Empty | True | True | False | 0 | blank | blank | blank | -1 | 25c |
+| S23 | ext | Generic TPU | TPU | False | None | False | 8 | zeros | zeros | GF:GFU99 | -1 | 27d |
+
+Seen transitions the harness does not model yet: S3 -> S1 (an emptied slot's `exists` flips back to true 20-60 s
+later), a ghost of the slot's last preset for 2-4 s on insert, the S7/S8 remain swing before a run-out, and an HT SET
+that may not take (12-29: no change followed either call). Never seen: zeros on an Empty tray, blank ids on a typed
+tray, a typed tray with type `""`, a tray sensor `unavailable` / `unknown` (26d is a guess).
 
 Fake data only: placeholder serial, `192.0.2.x` URLs, made-up spool ids and task names.

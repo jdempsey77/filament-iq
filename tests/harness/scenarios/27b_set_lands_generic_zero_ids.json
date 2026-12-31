@@ -1,0 +1,81 @@
+{
+ "id": "27b_set_lands_generic_zero_ids",
+ "title": "After a bind's SET the tray reads Generic PLA with zero ids, and the bind holds (S1 -> S12 -> S13, IN-2072)",
+ "notes": "The 12-31 00:14 live case without print-ops (runs in filament-iq's own CI). A non-RFID spool in slot 3 with no filament set reads S1 (event untyped). The bind sets the tray; the printer's report then reads Generic PLA, filament_id GFL99, tag_uid 16 zeros and tray_uuid 32 zeros (not blank), empty false, attr state 3, tray_weight \"0\", remain -3 for one report and -1 from the next. Correct: the bind holds through the next safety poll on that zero-id tray, and spool 141 stays at AMS1_Slot3.",
+ "reconcile": true,
+ "settle_s": 700,
+ "spools": [
+  {
+   "spool_id": 141,
+   "material": "PLA",
+   "color": "D0A040",
+   "filament_db_id": 241,
+   "name": "Fake PLA Gold",
+   "spoolman_remaining_g": 900,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "untyped",
+   "slot": 3
+  },
+  {
+   "t": 60,
+   "event": "bind",
+   "slot": 3,
+   "spool_id": 141
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bind_results": [
+   {
+    "action": "bind",
+    "outcome": "ok",
+    "spool_id": 141
+   }
+  ],
+  "helpers": {
+   "3": {
+    "spool_id": "141"
+   }
+  },
+  "location": {
+   "141": "AMS1_Slot3"
+  },
+  "tray": {
+   "3": {
+    "name": "Generic PLA",
+    "type": "PLA",
+    "filament_id": "GFL99",
+    "tag_uid": "0000000000000000",
+    "tray_uuid": "00000000000000000000000000000000",
+    "empty": "False",
+    "state": "3",
+    "remain": "-1",
+    "tray_weight": "0",
+    "color": "#D0A040FF"
+   }
+  },
+  "service_counts": {
+   "bambu_lab/set_filament": 1
+  },
+  "logs_absent": [
+   "NONRFID_EMPTY_TRAY_CLEAR"
+  ],
+  "no_write": {
+   "141": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 3"
+  ]
+ }
+}

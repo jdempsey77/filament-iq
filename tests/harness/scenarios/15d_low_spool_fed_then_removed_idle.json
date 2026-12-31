@@ -111,5 +111,6 @@
    "weigh"
   ],
   "tolerance_g": 1.0
- }
+ },
+ "xfail": {"reason": "with the tray the P1S really reports after a removal (type and name Empty, not blank), the usage app reads the slot's material as EMPTY: _build_slot_data drops the empty tray's #00000000 colour for Spoolman's (IN-1497) but not its type, so the Spoolman material fallback never runs, and the pulled spool is charged as depleted (3mf_depleted) and marked Empty", "in": "IN-2072"}
 }
