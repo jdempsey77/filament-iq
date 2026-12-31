@@ -4376,7 +4376,9 @@ class AmsPrintUsageSync(FilamentIQBase):
                      "spoolman_g": r.get("spoolman_g"), "owed_g": round(sum(float(o["g"]) for o in r["owed"]), 2),
                      "reasons": list(r["reasons"]), "since": r.get("since"), "waiting_on": waiting_on(r)}
                     for r in recs]
-            self.set_state(self.DISAGREE_SENSOR, state=len(rows), attributes={
+            # IN-1896: the state goes as text. AppDaemon leaves a falsy state out of its POST, so the int 0 (no open
+            # record, the usual case) reached HA as attributes only and was refused 400: the chip never had a sensor.
+            self.set_state(self.DISAGREE_SENSOR, state=str(len(rows)), attributes={
                 "friendly_name": "Filament IQ Disagree", "icon": "mdi:scale-unbalanced",
                 "records": rows, "slots": self._disagree_slots(rows),
             })
