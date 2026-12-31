@@ -62,8 +62,53 @@ NO_UUID = "0" * 32
 # exactly as the live P1S reported it (state Empty). Blank tag ids, not the all-zero NO_TAG / NO_UUID of a non-RFID
 # tray with a filament set: print-ops tolerates the zeros (is_non_rfid), so a zero fake hid the live bug.
 UNTYPED_STATE = "Empty"
-UNTYPED_TRAY = {"type": "Empty", "name": "Empty", "empty": True, "exists": True, "filament_id": "",
-                "color": "#00000000", "remain": -1, "tag_uid": "", "tray_uuid": ""}
+
+
+# IN-2072: the tray attribute forms the HA recorder really holds (sweep 12-26 10:55 to 12-31 01:34, README "Tray
+# states"). The HA state is the name. Attr `state` is an int: 0 empty, 3 loaded (AMS, HT), 8 external. An empty tray
+# has blank ids and int numbers; a typed tray has its numbers as strings (bed/dry temps, dry time, tray_weight,
+# nozzle temps) and a float k_value. There is no tray_info_idx attribute: the preset id is in filament_id. `exists`
+# is a bool on the AMS 2 Pro and (since home-assistant-config#143) the HT; the external spool has none.
+K_VALUE = 0.01999999955296
+EXTERNAL_SLOT = 8
+
+
+def real_empty_tray(slot, exists=True):
+    """An empty tray (S1 exists true, S3 exists false; HT S22 / S21 / S14 with exists None). The external spool's
+    empty form was never seen: assumed the same with attr state 8, no exists, remain_enabled false."""
+    a = {"type": "Empty", "name": "Empty", "empty": True, "unknown": False, "state": 0, "active": False,
+         "filament_id": "", "tag_uid": "", "tray_uuid": "", "remain": -1, "remain_enabled": True, "ctype": 0,
+         "color": "#00000000", "cols": [], "bed_temp": 0, "dry_temp": 0, "dry_time": 0, "tray_weight": 0,
+         "nozzle_temp_min": 0, "nozzle_temp_max": 0, "k_value": 0}
+    if slot == EXTERNAL_SLOT:
+        a.update(state=8, remain_enabled=False)
+    elif exists is not None:
+        a["exists"] = exists
+    return a
+
+
+def real_typed_tray(slot, type_, name, color, filament_id, tag_uid=NO_TAG, tray_uuid=NO_UUID, remain=-1,
+                    tray_weight="0", nozzle=("190", "240"), exists=True):
+    """A loaded tray with a filament set (S2/S5/S13 zero ids, S4/S9/S10 a real tag; HT S15-S20; external S23)."""
+    color = str(color).upper()
+    a = dict(real_empty_tray(slot, exists), type=type_, name=name, empty=False, state=3, filament_id=filament_id,
+             tag_uid=tag_uid, tray_uuid=tray_uuid, remain=remain, color=color, cols=[color], bed_temp="0",
+             dry_temp="0", dry_time="0", tray_weight=str(tray_weight), nozzle_temp_min=str(nozzle[0]),
+             nozzle_temp_max=str(nozzle[1]), k_value=K_VALUE)
+    if slot == EXTERNAL_SLOT:
+        a["state"] = 8
+    return a
+
+
+def preset_name(type_, filament_id):
+    """The tray's name after a SET: "Generic <type>" for a Bambu generic preset (GF?99, S12/S13/S19/S23), else the
+    type (a user preset P..., S5)."""
+    fid = str(filament_id or "")
+    return f"Generic {type_}".strip() if fid.startswith("GF") and fid.endswith("99") else str(type_)
+
+
+# The live loaded-untyped tray IS the empty-present tray (S1): no attribute tells them apart.
+UNTYPED_TRAY = real_empty_tray(3, exists=True)
 ALERT_SERVICES = ("persistent_notification/create", "script/notify_jerry")
 # The end-of-print summary push (_send_notification) is routine, not an alert.
 SUMMARY_TITLES = ("\u2705 Print Complete", "\u274c Print Failed", "\u26a0\ufe0f Print Cancelled")
@@ -404,6 +449,10 @@ class FakePrinter:
 
     FIELDS = ("type", "color", "filament_id", "name")
 
+    # IN-2072 (S12 -> S13): the first report after a SET reads remain -3, the next one (9 s later) -1.
+    SET_DIP_REMAIN = -3
+    SET_SETTLE_S = 9.0
+
     def __init__(self, ha, set_delay_s=3.0):
         self.ha = ha
         self.set_delay_s = float(set_delay_s)
@@ -426,15 +475,28 @@ class FakePrinter:
             raise ValueError(f"fake printer: set_filament on unknown entity {entity_id!r}")
         self.set_calls.append({"slot": slot, "fields": dict(fields), "t": self.ha.clock.now - EPOCH})
         color = str(fields.get("tray_color") or "").lstrip("#").upper()
-        shown = {"type": fields.get("tray_type", ""), "color": f"#{color[:6]}{color[6:8] or 'FF'}",
-                 "filament_id": fields.get("tray_info_idx", ""),
-                 "name": f"Generic {fields.get('tray_type', '')}".strip()}
+        type_, fid = fields.get("tray_type", ""), fields.get("tray_info_idx", "")
+        shown = {"type": type_, "color": f"#{color[:6]}{color[6:8] or 'FF'}", "filament_id": fid,
+                 "name": preset_name(type_, fid)}
+        ent = tray_entity(slot)
 
         def land(_kw):
+            # IN-2072: the SET wins over whatever the tray read, an RFID tag included (12-28 13:46): ids go to zeros,
+            # empty false, attr state 3, tray_weight "0", remain -3 then -1 (S12 -> S13).
             self.last_set[slot] = dict(shown)
-            ent = tray_entity(slot)
-            if self.holds_spool(self.ha.entities.get(ent, {}).get("attributes", {})):
-                self.ha.set(ent, shown["name"], dict(shown, empty=False))
+            attrs = self.ha.entities.get(ent, {}).get("attributes", {})
+            if not self.holds_spool(attrs):
+                return
+            new = real_typed_tray(slot, type_, shown["name"], shown["color"], fid, remain=self.SET_DIP_REMAIN,
+                                  nozzle=(fields.get("nozzle_temp_min", 0), fields.get("nozzle_temp_max", 0)),
+                                  exists=attrs.get("exists"))
+            new["active"] = bool(attrs.get("active", False))
+            self.ha.set(ent, shown["name"], new, replace_attributes=True)
+            self.ha.run_in(None, settle, self.SET_SETTLE_S, {})
+
+        def settle(_kw):
+            if self.ha.entities.get(ent, {}).get("attributes", {}).get("remain") == self.SET_DIP_REMAIN:
+                self.ha.set(ent, None, {"remain": -1})
 
         self.ha.run_in(None, land, self.set_delay_s, {})
 
@@ -554,7 +616,7 @@ class Harness:
         for slot in ALL_SLOTS:
             ha.set(f"input_text.ams_slot_{slot}_spool_id", "0")
             ha.set(f"input_boolean.ams_slot_{slot}_ran_out", "off")
-            ha.set(tray_entity(slot), "Empty", self._empty_tray_attrs())
+            ha.set(tray_entity(slot), "Empty", self._empty_tray_attrs(slot))
         if self.reconcile_on or self.sc.get("print_ops"):   # print-ops reads them too (IN-1871)
             # the helpers ha-config/packages/filament_iq.yaml declares for reconcile (missing ones make it skip writes)
             ha.set("input_boolean.filament_iq_print_active", "off")
@@ -586,15 +648,16 @@ class Harness:
         self.spoolman.add(int(s["spool_id"]), float(s.get("spoolman_remaining_g", 800)),
                           float(s.get("initial_g", 1000)), filament, s.get("lot_nr", ""), s.get("location", "Shelf"))
 
-    @staticmethod
-    def _empty_tray_attrs():
-        return {"empty": True, "active": False, "tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": 0,
-                "tray_weight": 0, "remain_enabled": True, "color": "#00000000", "type": "", "name": ""}
+    def _empty_tray_attrs(self, slot, exists=None):
+        """IN-2072: an empty tray as HA really shows it (blank ids, type Empty, int numbers). `exists` defaults to
+        the scenario's "empty_exists" (false: S3, the slot just emptied; true: S1, which reads like a loaded untyped
+        spool)."""
+        return real_empty_tray(slot, self.sc.get("empty_exists", False) if exists is None else exists)
 
     @staticmethod
-    def _untyped_tray_attrs():
-        """A spool is in but no filament is set: the live P1S tray (UNTYPED_TRAY), not the empty one above."""
-        return dict(UNTYPED_TRAY)
+    def _untyped_tray_attrs(slot=3):
+        """A spool is in but no filament is set: the live P1S tray, the same as an empty present tray (S1)."""
+        return real_empty_tray(slot, exists=True)
 
     def _load_slot(self, s):
         slot = int(s["slot"])
@@ -623,15 +686,15 @@ class Harness:
             # With reconcile on, a loaded spool is already bound: Spoolman location = the slot's canonical location
             self.spoolman.add(spool_id, remaining, initial, filament, lot_nr,
                               location=SLOT_LOCATION[slot] if self.reconcile_on else "AMS")
-        attrs = {"empty": False, "active": False, "type": material, "color": f"#{color}FF",
-                 "name": filament["name"], "filament_id": filament_id, "remain_enabled": True}
         if rfid:
-            attrs.update({"tag_uid": s.get("tag_uid", f"{spool_id:016X}"), "tray_uuid": s.get("tray_uuid") or f"{spool_id:032X}",
-                          "remain": int(s["remain"]), "tray_weight": tray_weight})
+            attrs = real_typed_tray(slot, material, filament["name"], f"#{color}FF", filament_id,
+                                    tag_uid=s.get("tag_uid", f"{spool_id:016X}"),
+                                    tray_uuid=s.get("tray_uuid") or f"{spool_id:032X}", remain=int(s["remain"]),
+                                    tray_weight=f"{tray_weight:g}")
         else:
-            attrs.update({"tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1, "tray_weight": 0})
+            attrs = real_typed_tray(slot, material, s.get("tray_name", filament["name"]), f"#{color}FF", filament_id)
             self.printer.remember(slot, attrs)     # the filament set on this tray (Studio / a bind)
-        self.ha.set(tray_entity(slot), filament["name"], attrs, replace_attributes=True)
+        self.ha.set(tray_entity(slot), attrs["name"], attrs, replace_attributes=True)
         self.ha.set(f"input_text.ams_slot_{slot}_spool_id", str(spool_id))
         if self.reconcile_on:          # the helpers as reconcile leaves a bound slot
             self.ha.set(f"input_text.ams_slot_{slot}_expected_spool_id", str(spool_id))
@@ -775,12 +838,16 @@ class Harness:
         # The AMS reports the tray empty and drops its RFID data (scenario may keep the tag: keep_tag=true),
         # then feeds the continuation tray, if any.
         slot = int(ev["slot"])
-        attrs = {"empty": True, "remain": 0}
-        if not ev.get("keep_tag", False):
-            attrs.update({"tag_uid": NO_TAG, "tray_uuid": NO_UUID, "tray_weight": 0})
-        if not ev.get("keep_filament_info", False):
-            attrs.update({"color": "#00000000", "type": "", "name": ""})
-        self.ha.set(tray_entity(slot), "Empty", attrs)
+        # IN-2072: a run-out reads S3 (Empty, exists false, blank ids, int numbers), ~8 min before the HMS event.
+        attrs = real_empty_tray(slot, exists=False)
+        attrs["remain"] = 0
+        old = self.ha.entities[tray_entity(slot)]["attributes"]
+        if ev.get("keep_tag", False):
+            attrs.update({k: old.get(k) for k in ("tag_uid", "tray_uuid", "tray_weight")})
+        if ev.get("keep_filament_info", False):
+            attrs.update({k: old.get(k) for k in ("color", "type", "name")})
+        attrs["active"] = bool(old.get("active", False))
+        self.ha.set(tray_entity(slot), "Empty", attrs, replace_attributes=True)
         if ev.get("to") is not None:
             self._set_active(None)
             self._set_active(int(ev["to"]))
@@ -853,9 +920,9 @@ class Harness:
         # reads loaded with the filament last set on it (IN-1848), unless `shows` gives what it reads instead.
         slot = int(ev["slot"])
         shown = dict(ev.get("shows") or self.printer.last_set.get(slot) or {})
-        attrs = {"empty": False, "active": False, "tag_uid": NO_TAG, "tray_uuid": NO_UUID, "remain": -1,
-                 "tray_weight": 0, "remain_enabled": True, "type": "", "color": "#00000000", "name": "",
-                 "filament_id": ""}
+        # IN-2072 (S1 -> S5 / S2): the AMS replays the slot's last preset with zero ids
+        attrs = real_typed_tray(slot, shown.get("type", ""), shown.get("name", ""), shown.get("color", "#00000000"),
+                                shown.get("filament_id", ""))
         attrs.update(shown)
         self.ha.set(tray_entity(slot), attrs.get("name") or "Unknown", attrs, replace_attributes=True)
 
@@ -883,12 +950,14 @@ class Harness:
     def _ev_untyped(self, ev):
         # P1 12-31: a spool goes into `slot` (1-7) and no filament is set on it: the tray reads exactly what the live
         # P1S reported (UNTYPED_TRAY), every other attribute dropped.
-        self.ha.set(tray_entity(int(ev["slot"])), UNTYPED_STATE, self._untyped_tray_attrs(), replace_attributes=True)
+        slot = int(ev["slot"])
+        self.ha.set(tray_entity(slot), UNTYPED_STATE, self._untyped_tray_attrs(slot), replace_attributes=True)
 
     def _ev_remove(self, ev):
         # IN-1804: the spool is pulled out of the slot. The tray reads Empty with zero tag/uuid and no filament
         # info (what a bare {"id": n} tray report resolves to in ha-bambulab); the active tray is not touched.
-        self.ha.set(tray_entity(int(ev["slot"])), "Empty", self._empty_tray_attrs(), replace_attributes=True)
+        slot = int(ev["slot"])
+        self.ha.set(tray_entity(slot), "Empty", self._empty_tray_attrs(slot, exists=False), replace_attributes=True)
 
     def _ev_bot_bind(self, ev):
         # IN-1871 slice 2: ops-bot asks print-ops to bind (POST /api/bot/slots/N/bind {spool_id}); print-ops runs its

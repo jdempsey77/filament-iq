@@ -1,0 +1,65 @@
+{
+ "id": "27d_external_generic_tpu",
+ "title": "A print from the external spool as HA really shows it: Generic TPU, attr state 8, no exists (S23, IN-2072)",
+ "notes": "Recorder sweep S23 (12-28 to 12-29): the external spool reads Generic TPU, type TPU, filament_id GFU99, zero ids, remain -1, attr state 8, string numbers and no exists attribute. A 40 g TPU print from it is charged its slicer 40 g (13 is the same with PLA).",
+ "slots": [
+  {
+   "slot": 8,
+   "spool_id": 31,
+   "rfid": false,
+   "material": "TPU",
+   "color": "202020",
+   "filament_id": "GFU99",
+   "filament_db_id": 131,
+   "tray_name": "Generic TPU",
+   "spoolman_remaining_g": 600
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "print_start",
+   "task": "fake_external_tpu",
+   "active_slot": 8,
+   "threemf": [
+    {
+     "used_g": 40.0,
+     "used_m": 13.3,
+     "color": "202020",
+     "material": "TPU",
+     "filament_id": "GFU99"
+    }
+   ]
+  },
+  {
+   "t": 2400,
+   "event": "end",
+   "status": "finish"
+  }
+ ],
+ "expect": {
+  "charged": {
+   "31": 40.0
+  },
+  "remaining_g": {
+   "31": 560.0
+  },
+  "methods": {
+   "31": "3mf"
+  },
+  "not_emptied": [
+   31
+  ],
+  "tray": {
+   "8": {
+    "name": "Generic TPU",
+    "state": "8",
+    "exists": "",
+    "tag_uid": "0000000000000000",
+    "remain": "-1"
+   }
+  },
+  "alerts": [],
+  "tolerance_g": 0.5
+ }
+}

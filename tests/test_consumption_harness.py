@@ -320,18 +320,40 @@ def test_the_print_ops_clock_fakes_the_wall_clock_readers():
 
 
 def test_the_untyped_tray_is_the_live_one_on_every_ams_slot(tmp_path):
-    """P1 12-31: the fake untyped tray must be exactly what the live P1S reported (blank tag ids, not zeros: zeros
-    hid the bug), on every AMS slot (1-4 AMS 2 Pro, 5-7 HT), whatever the tray held before."""
+    """P1 12-31 / IN-2072: the fake untyped tray must be exactly what the live P1S reported (blank tag ids, not zeros:
+    zeros hid the bug), on every AMS slot (1-4 AMS 2 Pro, 5-7 HT), whatever the tray held before. It is the same as
+    an empty present tray (S1), int numbers included."""
     live = {"type": "Empty", "name": "Empty", "empty": True, "exists": True, "filament_id": "", "color": "#00000000",
-            "remain": -1, "tag_uid": "", "tray_uuid": ""}
-    assert fiq_harness.UNTYPED_TRAY == live
+            "remain": -1, "tag_uid": "", "tray_uuid": "", "state": 0, "unknown": False, "cols": [], "tray_weight": 0,
+            "bed_temp": 0, "dry_temp": 0, "dry_time": 0}
+    assert live.items() <= fiq_harness.UNTYPED_TRAY.items()
+    assert "tray_info_idx" not in fiq_harness.UNTYPED_TRAY
     h = fiq_harness.Harness({"id": "x", "title": "x", "timeline": [], "expect": {},
                              "slots": [{"slot": 4, "spool_id": 9, "rfid": True, "remain": 50}]}, tmp_path)
     h._seed_entities()
     for slot in range(1, 8):
         h._ev_untyped({"slot": slot})
         rec = h.ha.entities[fiq_harness.tray_entity(slot)]
-        assert rec["state"] == "Empty" and rec["attributes"] == live, slot
+        assert rec["state"] == "Empty" and rec["attributes"] == fiq_harness.real_empty_tray(slot, True), slot
+        assert live.items() <= rec["attributes"].items(), slot
+
+
+def test_the_fake_trays_use_the_recorded_attribute_forms(tmp_path):
+    """IN-2072 (README "Tray states"): no tray_info_idx attribute; empty trays have blank ids and int numbers, typed
+    trays string numbers and attr state 3; the external spool has no exists and attr state 8."""
+    h = fiq_harness.Harness({"id": "x", "title": "x", "timeline": [], "expect": {}, "slots": [
+        {"slot": 1, "spool_id": 9, "rfid": True, "remain": 50, "filament_id": "GFA00"},
+        {"slot": 2, "spool_id": 10, "rfid": False, "spoolman_remaining_g": 500, "filament_id": "GFL99"}]}, tmp_path)
+    h._seed_entities()
+    tray = {s: h.ha.entities[fiq_harness.tray_entity(s)]["attributes"] for s in fiq_harness.ALL_SLOTS}
+    for a in tray.values():
+        assert "tray_info_idx" not in a
+    assert (tray[1]["state"], tray[1]["tray_weight"], tray[1]["bed_temp"], tray[1]["tag_uid"]) == (3, "1000", "0",
+                                                                                                    f"{9:016X}")
+    assert (tray[2]["tag_uid"], tray[2]["tray_uuid"], tray[2]["tray_weight"], tray[2]["remain"]) == (
+        fiq_harness.NO_TAG, fiq_harness.NO_UUID, "0", -1)
+    assert (tray[3]["state"], tray[3]["tray_weight"], tray[3]["tag_uid"], tray[3]["type"]) == (0, 0, "", "Empty")
+    assert "exists" not in tray[8] and tray[8]["state"] == 8
 
 
 def _printer_with(tmp_path, attrs):
@@ -345,13 +367,35 @@ def _printer_with(tmp_path, attrs):
 
 
 def test_a_set_lands_on_a_loaded_untyped_tray(tmp_path):
-    """P1 12-31: the real printer sets a tray that holds a spool with no filament set (exists true, empty true); the
-    fake skipped every empty: true tray, so a SET_TRAY never landed on the untyped tray."""
+    """P1 12-31 / IN-2072 (S1 -> S12 -> S13): the real printer sets a tray that holds a spool with no filament set
+    (exists true, empty true). It then reads Generic PLA with zero ids, empty false, attr state 3, string numbers,
+    remain -3 for the first report and -1 from the next one."""
     rec = _printer_with(tmp_path, fiq_harness.UNTYPED_TRAY)
     assert rec["state"] == "Generic PLA"
     a = rec["attributes"]
-    assert (a["type"], a["color"], a["filament_id"], a["empty"], a["exists"]) == ("PLA", "#F0C040FF", "GFL99", False,
-                                                                                   True)
+    assert (a["type"], a["name"], a["color"], a["filament_id"], a["empty"], a["exists"], a["state"]) == (
+        "PLA", "Generic PLA", "#F0C040FF", "GFL99", False, True, 3)
+    assert (a["tag_uid"], a["tray_uuid"], a["tray_weight"], a["remain"]) == (fiq_harness.NO_TAG, fiq_harness.NO_UUID,
+                                                                              "0", -3)
+    assert "tray_info_idx" not in a
+
+
+def test_a_set_settles_to_remain_minus_one_and_wins_over_a_tag(tmp_path):
+    """IN-2072 (12-28 13:46): a SET over a tray with a real tag wins: ids go to zeros, tray_weight "0". A user
+    preset's name is the type. remain -3 settles to -1."""
+    tagged = fiq_harness.real_typed_tray(3, "PLA", "Bambu PLA Basic", "#000000FF", "GFA00",
+                                         tag_uid="A1B2C3D4E5F60718", tray_uuid="0F1E2D3C4B5A69788796A5B4C3D2E1F0",
+                                         remain=80, tray_weight="1000")
+    h = fiq_harness.Harness({"id": "x", "title": "x", "slots": [], "timeline": [], "expect": {}}, tmp_path)
+    h._seed_entities()
+    ent = fiq_harness.tray_entity(3)
+    h.ha.set(ent, "Bambu PLA Basic", tagged, replace_attributes=True)
+    h.printer.set_filament(entity_id=ent, tray_type="PLA", tray_color="FFFFFFFF", tray_info_idx="P1a2b3c4")
+    h.ha.advance_to(h.clock.now + 30)
+    rec = h.ha.entities[ent]
+    a = rec["attributes"]
+    assert (rec["state"], a["name"], a["filament_id"], a["tag_uid"], a["tray_uuid"], a["tray_weight"], a["remain"],
+            a["empty"]) == ("PLA", "PLA", "P1a2b3c4", fiq_harness.NO_TAG, fiq_harness.NO_UUID, "0", -1, False)
 
 
 def test_a_set_never_lands_on_a_tray_with_no_spool(tmp_path):

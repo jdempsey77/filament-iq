@@ -1,0 +1,79 @@
+{
+ "id": "27c_bot_bind_ht_empty_exists_none",
+ "title": "Bot bind on an empty AMS HT tray that reports no exists (S14) is refused, nothing written (IN-2072)",
+ "notes": "Recorder sweep S14: before the 12-29 15:39 HA restart (home-assistant-config#143) the HT trays had no exists attribute; an empty one read Empty, empty true, blank ids, int numbers. Without exists the slot is empty, so the bot's bind onto slot 5 is refused with the push-it-in reply and spool 80 stays on the Shelf (22b is the same with exists false).",
+ "print_ops": true,
+ "ops_bot": true,
+ "reconcile": true,
+ "spools": [
+  {
+   "spool_id": 80,
+   "material": "PLA",
+   "color": "FFFFFF",
+   "filament_db_id": 180,
+   "name": "Bambu PLA Basic White",
+   "external_id": "GFA00",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "tray",
+   "slot": 5,
+   "state": "Empty",
+   "replace": true,
+   "attributes": {
+    "type": "Empty",
+    "name": "Empty",
+    "empty": true,
+    "unknown": false,
+    "state": 0,
+    "active": false,
+    "filament_id": "",
+    "tag_uid": "",
+    "tray_uuid": "",
+    "remain": -1,
+    "remain_enabled": true,
+    "ctype": 0,
+    "color": "#00000000",
+    "cols": [],
+    "bed_temp": 0,
+    "dry_temp": 0,
+    "dry_time": 0,
+    "tray_weight": 0,
+    "nozzle_temp_min": 0,
+    "nozzle_temp_max": 0,
+    "k_value": 0
+   }
+  },
+  {
+   "t": 120,
+   "event": "ops_bot_say",
+   "say": "bind spool 80 to slot 5"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "bot_replies": [
+   {
+    "state": "refused",
+    "why_has": "Push the filament into the slot"
+   }
+  ],
+  "location": {
+   "80": "Shelf"
+  },
+  "service_counts": {
+   "bambu_lab/set_filament": 0
+  },
+  "no_write": {
+   "80": [
+    "any"
+   ]
+  },
+  "alerts": []
+ }
+}
