@@ -1,0 +1,81 @@
+{
+ "id": "26b_bot_bind_untyped_tray_tag_pending",
+ "title": "A tray still reading its tag: the bot says to wait, then the bind lands once the window passes (P1 12-31)",
+ "notes": "A Bambu spool also reads untyped until the AMS reads its tag (12-29: about 20 s), so for 20 s after a tray change Filament IQ sets input_text.ams_slot_N_rfid_pending_until (real reconcile, on the untyped event at t=0). At t=5 the bot is asked to bind: correct (print-ops #377) is 'The AMS is still reading slot 3's tag. Ask again in N seconds.' with nothing sent. At t=60 the window has passed and the same sentence binds, through to SET_TRAY, as in 26. On print-ops before #377 the first answer is the 'tray and spool differ. Tray: #000000 Empty' refusal.",
+ "print_ops": true,
+ "ops_bot": true,
+ "reconcile": true,
+ "settle_s": 700,
+ "spools": [
+  {
+   "spool_id": 113,
+   "material": "PLA+",
+   "color": "F0C040",
+   "filament_db_id": 213,
+   "name": "Fake PLA+ Yellow",
+   "spoolman_remaining_g": 1000,
+   "location": "Shelf",
+   "lot_nr": ""
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "untyped",
+   "slot": 3
+  },
+  {
+   "t": 5,
+   "event": "ops_bot_say",
+   "say": "bind spool 113 to slot 3"
+  },
+  {
+   "t": 60,
+   "event": "ops_bot_say",
+   "say": "bind spool 113 to slot 3"
+  }
+ ],
+ "expect": {
+  "charged": {},
+  "helpers": {
+   "3": {
+    "spool_id": "113"
+   }
+  },
+  "location": {
+   "113": "AMS1_Slot3"
+  },
+  "tray": {
+   "3": {
+    "type": "PLA",
+    "color": "#F0C040FF",
+    "empty": "False"
+   }
+  },
+  "service_counts": {
+   "bambu_lab/set_filament": 1
+  },
+  "logs_absent": [
+   "NONRFID_EMPTY_TRAY_CLEAR"
+  ],
+  "no_write": {
+   "113": [
+    "use",
+    "remaining",
+    "archived"
+   ]
+  },
+  "alerts_allowed": [
+   "bind",
+   "slot 3"
+  ],
+  "bot_replies": [
+   {
+    "why_has": "still reading slot 3's tag"
+   },
+   {
+    "state": "ok"
+   }
+  ]
+ }
+}

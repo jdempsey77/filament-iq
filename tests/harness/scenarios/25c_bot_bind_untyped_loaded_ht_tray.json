@@ -1,7 +1,7 @@
 {
  "id": "25c_bot_bind_untyped_loaded_ht_tray",
  "title": "The bot binds onto a loaded AMS HT slot with no filament type set (slot 5 reads Empty with exists: true) (25b's twin on an HT, IN-2047)",
- "notes": "25b's twin on an AMS HT (IN-2047, live 12-29 11:01). Jerry asked the bot to bind spool 152 to slot 5 (AMS HT, ams_128) and it refused 'empty': ha-bambulab v2.4.1 never decoded tray_exist_bits for HT units (ids 128-135), so the tray kept exists: null and the untyped spool read Empty. home-assistant-config#143 (applied 12-29 15:36) decodes the HT bit (16 + id - 128), so the tray now reports exists: true. Correct: Filament IQ and print-ops' bot bind take exists: true as loaded on an HT slot exactly as on AMS 1, the bind goes through, and spool 140 ends at AMS128_Slot1. Guards the per-slot path: nothing in either app may treat slots 5-7 (128+) apart for emptiness.",
+ "notes": "25b's twin on an AMS HT (IN-2047, live 12-29 11:01). Jerry asked the bot to bind spool 152 to slot 5 (AMS HT, ams_128) and it refused 'empty': ha-bambulab v2.4.1 never decoded tray_exist_bits for HT units (ids 128-135), so the tray kept exists: null and the untyped spool read Empty. home-assistant-config#143 (applied 12-29 15:36) decodes the HT bit (16 + id - 128), so the tray now reports exists: true. Correct: Filament IQ and print-ops' bot bind take exists: true as loaded on an HT slot exactly as on AMS 1, the bind goes through, and spool 140 ends at AMS128_Slot1. Guards the per-slot path: nothing in either app may treat slots 5-7 (128+) apart for emptiness. P1 12-31: the tray is the live untyped tray (event untyped: type/name Empty, blank filament_id, tag_uid and tray_uuid, remain -1, exists true). It used to be faked with type \"\" and all-zero tag ids, which print-ops reads as a non-RFID leftover tray (is_non_rfid), so its tray-vs-spool check went easy and the live \"Tray: #000000 Empty\" refusal never showed here.",
  "reconcile": true,
  "settle_s": 700,
  "spools": [
@@ -19,19 +19,8 @@
  "timeline": [
   {
    "t": 0,
-   "event": "tray",
-   "slot": 5,
-   "state": "Empty",
-   "attributes": {
-    "empty": true,
-    "exists": true,
-    "type": "",
-    "color": "#00000000",
-    "name": "",
-    "remain": -1,
-    "tag_uid": "0000000000000000",
-    "tray_uuid": "00000000000000000000000000000000"
-   }
+   "event": "untyped",
+   "slot": 5
   },
   {
    "t": 60,

@@ -193,7 +193,7 @@ class PrintOpsWorld:
         mp.setattr(m.slot_bind, "clock", ftime.monotonic)
         mp.setattr(m.slot_bind, "sleep", ftime.sleep)
         dt = fh._datetime_module(self.h.clock).datetime
-        for name in ("printcard", "printer", "slot_bind", "binding", "control"):
+        for name in ("printcard", "printer", "slot_bind", "binding", "control", "bot_bind"):   # bot_bind: P1 12-31
             mod = getattr(m, name)
             if getattr(mod, "datetime", None) is _real_datetime_class():
                 mp.setattr(mod, "datetime", dt)

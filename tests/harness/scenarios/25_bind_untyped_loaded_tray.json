@@ -1,7 +1,7 @@
 {
  "id": "25_bind_untyped_loaded_tray",
  "title": "Bind onto a loaded slot with no filament type set (the tray reads \"?\") holds (seed 1, IN-1864)",
- "notes": "Seed 1 of IN-1871 (IN-1864, live 12-19). A non-RFID spool is in slot 2 but no filament type is set on the tray, so the P1S reports it like an empty slot (state Empty, empty: true; Print Shop shows '?'). home-assistant-config's ha-bambulab patch adds exists: true (the AMS tray_exist_bits). Jerry binds spool 140. Before #185 reconcile treated the slot as empty and cleared the bind (NONRFID_EMPTY_TRAY_CLEAR). Correct: the bind holds through the next safety poll; spool 140 stays at AMS1_Slot2.",
+ "notes": "Seed 1 of IN-1871 (IN-1864, live 12-19). A non-RFID spool is in slot 2 but no filament type is set on the tray, so the P1S reports it like an empty slot (state Empty, empty: true; Print Shop shows '?'). home-assistant-config's ha-bambulab patch adds exists: true (the AMS tray_exist_bits). Jerry binds spool 140. Before #185 reconcile treated the slot as empty and cleared the bind (NONRFID_EMPTY_TRAY_CLEAR). Correct: the bind holds through the next safety poll; spool 140 stays at AMS1_Slot2. P1 12-31: the tray is the live untyped tray (event untyped: type/name Empty, blank filament_id, tag_uid and tray_uuid, remain -1, exists true). It used to be faked with type \"\" and all-zero tag ids, which print-ops reads as a non-RFID leftover tray (is_non_rfid), so its tray-vs-spool check went easy and the live \"Tray: #000000 Empty\" refusal never showed here.",
  "reconcile": true,
  "settle_s": 700,
  "spools": [
@@ -19,19 +19,8 @@
  "timeline": [
   {
    "t": 0,
-   "event": "tray",
-   "slot": 2,
-   "state": "Empty",
-   "attributes": {
-    "empty": true,
-    "exists": true,
-    "type": "",
-    "color": "#00000000",
-    "name": "",
-    "remain": -1,
-    "tag_uid": "0000000000000000",
-    "tray_uuid": "00000000000000000000000000000000"
-   }
+   "event": "untyped",
+   "slot": 2
   },
   {
    "t": 60,
