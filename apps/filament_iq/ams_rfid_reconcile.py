@@ -2777,12 +2777,13 @@ class AmsRfidReconcile(FilamentIQBase):
                     if uid_matched and mismatch_detected:
                         if expected_vs_resolved_mismatch and not color_mismatch:
                             # Auto-heal: expected_spool_id is stale, UID says resolved. Trust RFID.
+                            # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
+                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                                conflict += 1
+                                continue
                             if not status_only:
                                 if self._may_stick_override(slot, resolved_spool_id, helper_spool_id, tag_uid, spool_index, current_tray_sig, stored_tray_sig):
                                     resolved_spool_id = helper_spool_id
-                                if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
-                                    conflict += 1
-                                    continue
                                 if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                     self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                     unbound += 1
@@ -2826,12 +2827,13 @@ class AmsRfidReconcile(FilamentIQBase):
                                 {"expected_spool_id": expected_spool_id, "resolved_spool_id": resolved_spool_id, "tray_hex": tray_hex, "spool_color": spool_color},
                             )
                     elif uid_matched and not mismatch_detected:
+                        # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
+                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                            conflict += 1
+                            continue
                         if not status_only:
                             if self._may_stick_override(slot, resolved_spool_id, helper_spool_id, tag_uid, spool_index, current_tray_sig, stored_tray_sig):
                                 resolved_spool_id = helper_spool_id
-                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
-                                conflict += 1
-                                continue
                             if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                 self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                 unbound += 1
@@ -2874,12 +2876,13 @@ class AmsRfidReconcile(FilamentIQBase):
                         t["uid_lookup_count"], t["metadata_candidate_ids"] = len(mapped_ids), mapped_ids
                         t["decision"], t["reason"], t["action"] = "OK", "rfid_shelf_tiebreak_least_remaining", "rfid_shelf_tiebreak"
                         t["final_spool_id"], t["selected_spool_id"], t["final_location"] = resolved_spool_id, resolved_spool_id, self._canonical_location_by_slot[slot]
+                        # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
+                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                            conflict += 1
+                            continue
                         if not status_only:
                             if self._may_stick_override(slot, resolved_spool_id, helper_spool_id, tag_uid, spool_index, current_tray_sig, stored_tray_sig):
                                 resolved_spool_id = helper_spool_id
-                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
-                                conflict += 1
-                                continue
                             if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                 self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                 unbound += 1
@@ -2987,6 +2990,10 @@ class AmsRfidReconcile(FilamentIQBase):
                             f"RFID_AUTO_ENROLLED slot={slot} spool_id={resolved_spool_id} tray_uuid={tray_uuid} sig={lot_sig}",
                             level="INFO",
                         )
+                        # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
+                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                            conflict += 1
+                            continue
                         if not status_only:
                             self._enroll_lot_nr(resolved_spool_id, tray_uuid, spool_index, reason="rfid_auto_enrolled")
                             lotnr_to_spools.setdefault(tray_uuid, [])
@@ -2995,9 +3002,6 @@ class AmsRfidReconcile(FilamentIQBase):
                             lotnr_to_all_spools.setdefault(tray_uuid, [])
                             if resolved_spool_id not in lotnr_to_all_spools[tray_uuid]:
                                 lotnr_to_all_spools[tray_uuid].append(resolved_spool_id)
-                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
-                                conflict += 1
-                                continue
                             if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                 self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                 unbound += 1

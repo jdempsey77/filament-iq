@@ -107,6 +107,7 @@ _KNOWN_STATUSES = [
     "NON_RFID_REGISTERED",
     "RFID_IDENTITY_STUCK",
     "CONFLICT: DUPLICATE_UID",
+    "CONFLICT: SPOOL_IN_OTHER_SLOT",
     "CONFLICT: missing_canonical_location",
     "CONFLICT: AMBIGUOUS_METADATA_NO_UNREGISTERED",
     "PENDING_RFID_READ",
@@ -249,6 +250,11 @@ def test_dispatch_duplicate_uid_status():
     assert sp.classify_slot_presentation("", "CONFLICT: DUPLICATE_UID") == sp.CONFLICT_DUPLICATE_UID
 
 
+def test_dispatch_spool_in_other_slot():   # IN-2092
+    assert sp.classify_slot_presentation("", "CONFLICT: SPOOL_IN_OTHER_SLOT") == sp.CONFLICT_SPOOL_IN_OTHER_SLOT
+    assert sp.SLOT_PRESENTATION_LABELS[sp.CONFLICT_SPOOL_IN_OTHER_SLOT].primary == "Spool already in another slot"
+
+
 def test_dispatch_conflict_location():
     assert sp.classify_slot_presentation("", "CONFLICT: missing_canonical_location") == sp.CONFLICT_LOCATION
 
@@ -288,8 +294,8 @@ def test_label_dataclass_frozen():
 
 
 def test_label_count():
-    """Exactly 21 states in SLOT_PRESENTATION_LABELS."""
-    assert len(sp.SLOT_PRESENTATION_LABELS) == 21
+    """Exactly 22 states in SLOT_PRESENTATION_LABELS (22nd: CONFLICT_SPOOL_IN_OTHER_SLOT, IN-2092)."""
+    assert len(sp.SLOT_PRESENTATION_LABELS) == 22
 
 
 def test_presentation_label_with_action():

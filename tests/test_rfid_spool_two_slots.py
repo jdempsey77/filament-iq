@@ -24,7 +24,7 @@ def _tray(tag, uuid=UUID):
                                              "remain": 50}}
 
 
-def _run(trays, helpers, spools):
+def _run(trays, helpers, spools, status_only=False):
     """trays: {slot: tray state}; helpers: {slot: spool id}. Returns (reconcile, spoolman)."""
     state = {"input_boolean.filament_iq_nonrfid_enabled": "on"}
     for slot in range(1, 7):
@@ -37,11 +37,12 @@ def _run(trays, helpers, spools):
         state[f"input_text.ams_slot_{slot}_spool_id"] = sid
         state[f"input_text.ams_slot_{slot}_expected_spool_id"] = sid
         state[f"input_text.ams_slot_{slot}_tray_signature"] = UUID if helpers.get(slot) else ""
+        state[f"input_text.ams_slot_{slot}_presentation_state"] = ""
     sm = FakeSpoolman(spools, FILAMENTS)
     r = TestableReconcile(sm, state, args=ARGS)
     r._active_run = {"reason": "test", "writes": [], "decisions": [], "no_write_paths": [], "conflicts": [],
                      "unknown_tags": [], "auto_registers": []}
-    r._run_reconcile("test")
+    r._run_reconcile("safety_poll" if status_only else "test", status_only=status_only)
     return r, sm
 
 
@@ -76,13 +77,17 @@ def _conflict_in_slot_3(r):
     ({2: _tray(TAG_A, OTHER_UUID), 3: _tray(TAG_B, NEW_UUID)}, {2: 501},
      [_spool(501, location="AMS1_Slot2", lot_nr="pla|bambu|ff0000")]),
 ])
-def test_every_rfid_bind_path_refuses_a_spool_loaded_in_another_slot(monkeypatch, trays, helpers, spools):
+@pytest.mark.parametrize("status_only", [False, True])   # True: the 10-minute safety poll holds it too
+def test_every_rfid_bind_path_refuses_a_spool_loaded_in_another_slot(monkeypatch, trays, helpers, spools,
+                                                                     status_only):
     told = []
     monkeypatch.setattr(TestableReconcile, "_notify_conflict", lambda self, *a: told.append(a))
-    r, sm = _run(trays, helpers, spools)
+    r, sm = _run(trays, helpers, spools, status_only)
     assert _conflict_in_slot_3(r)
+    shown = [w.get("value") for w in r._helper_writes if w.get("entity_id") == "input_text.ams_slot_3_presentation_state"]
+    assert shown[:1] == ["CONFLICT_SPOOL_IN_OTHER_SLOT"]   # (the fake keeps no writes, so its end sweep re-reads "")
     assert told and told[-1][0] == 3 and told[-1][3] == [501] and told[-1][4] == "SPOOL_IN_OTHER_SLOT"
-    assert not [p for p in sm.patches if p["path"].endswith("/501") and "AMS1_Slot3" in str(p["payload"])]
+    assert not [p for p in sm.patches if p["path"].endswith("/501")]    # no location, lot_nr or any other write
 
 
 def test_the_same_spool_read_in_a_second_loaded_slot_is_a_conflict_not_a_bind():

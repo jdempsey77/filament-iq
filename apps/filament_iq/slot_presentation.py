@@ -34,6 +34,7 @@ SPOOLMAN_ERROR = "SPOOLMAN_ERROR"
 CONFLICT_RFID_MISMATCH = "CONFLICT_RFID_MISMATCH"
 CONFLICT_MATERIAL_MISMATCH = "CONFLICT_MATERIAL_MISMATCH"
 CONFLICT_DUPLICATE_UID = "CONFLICT_DUPLICATE_UID"
+CONFLICT_SPOOL_IN_OTHER_SLOT = "CONFLICT_SPOOL_IN_OTHER_SLOT"
 CONFLICT_LOCATION = "CONFLICT_LOCATION"
 PRINTER_SWAP_CONFIRMING = "PRINTER_SWAP_CONFIRMING"
 ERROR = "ERROR"
@@ -92,6 +93,10 @@ SLOT_PRESENTATION_LABELS: dict[str, PresentationLabel] = {
         "Two spools have the same tag — resolve in Spoolman",
     ),
     CONFLICT_LOCATION: PresentationLabel("Location conflict", "Tap to resolve"),
+    CONFLICT_SPOOL_IN_OTHER_SLOT: PresentationLabel(
+        "Spool already in another slot",
+        "Empty or unbind the slot it was in before",
+    ),
     PRINTER_SWAP_CONFIRMING: PresentationLabel("Confirming after printer swap"),
     ERROR: PresentationLabel("Reconciler error", "Check AppDaemon logs"),
     UNKNOWN: PresentationLabel("Unknown state", "Check AppDaemon logs"),
@@ -149,6 +154,7 @@ _BOUND_STATUSES = frozenset({
 # Status-level dispatch entries (checked after unbound_reason rules)
 _STATUS_RFID_IDENTITY_STUCK = "RFID_IDENTITY_STUCK"
 _STATUS_CONFLICT_DUPLICATE_UID = "CONFLICT: DUPLICATE_UID"
+_STATUS_CONFLICT_SPOOL_IN_OTHER_SLOT = "CONFLICT: SPOOL_IN_OTHER_SLOT"   # IN-2092
 _STATUS_CONFLICT_MISSING_CANONICAL = "CONFLICT: missing_canonical_location"
 _STATUS_CONFLICT_AMBIGUOUS_METADATA = "CONFLICT: AMBIGUOUS_METADATA_NO_UNREGISTERED"
 _STATUS_PENDING_RFID_READ = "PENDING_RFID_READ"
@@ -252,6 +258,8 @@ def classify_slot_presentation(unbound_reason: str, status: str) -> str:
         return NEEDS_RESEAT
     if status == _STATUS_CONFLICT_DUPLICATE_UID:
         return CONFLICT_DUPLICATE_UID
+    if status == _STATUS_CONFLICT_SPOOL_IN_OTHER_SLOT:
+        return CONFLICT_SPOOL_IN_OTHER_SLOT
     if status == _STATUS_CONFLICT_MISSING_CANONICAL:
         return CONFLICT_LOCATION
     if status == _STATUS_CONFLICT_AMBIGUOUS_METADATA:
