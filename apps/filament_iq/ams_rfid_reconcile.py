@@ -91,6 +91,7 @@ STATUS_UNBOUND_MANUAL_CREATE = "UNBOUND: manual_create_required"
 STATUS_UNBOUND_ACTION_REQUIRED = "UNBOUND: ACTION_REQUIRED"
 STATUS_UNBOUND_FLOW_B_PARTIAL = "UNBOUND: FLOW_B_PARTIAL"
 STATUS_CONFLICT_DUPLICATE_UID = "CONFLICT: DUPLICATE_UID"
+STATUS_CONFLICT_SPOOL_IN_OTHER_SLOT = "CONFLICT: SPOOL_IN_OTHER_SLOT"   # IN-2092: one spool, two loaded slots
 STATUS_CONFLICT_MISSING_CANONICAL = "CONFLICT: missing_canonical_location"
 STATUS_CONFLICT_AMBIGUOUS_METADATA = "CONFLICT: AMBIGUOUS_METADATA_NO_UNREGISTERED"
 STATUS_PENDING_RFID_READ = "PENDING_RFID_READ"
@@ -2779,6 +2780,9 @@ class AmsRfidReconcile(FilamentIQBase):
                             if not status_only:
                                 if self._may_stick_override(slot, resolved_spool_id, helper_spool_id, tag_uid, spool_index, current_tray_sig, stored_tray_sig):
                                     resolved_spool_id = helper_spool_id
+                                if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                                    conflict += 1
+                                    continue
                                 if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                     self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                     unbound += 1
@@ -2825,6 +2829,9 @@ class AmsRfidReconcile(FilamentIQBase):
                         if not status_only:
                             if self._may_stick_override(slot, resolved_spool_id, helper_spool_id, tag_uid, spool_index, current_tray_sig, stored_tray_sig):
                                 resolved_spool_id = helper_spool_id
+                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                                conflict += 1
+                                continue
                             if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                 self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                 unbound += 1
@@ -2870,6 +2877,9 @@ class AmsRfidReconcile(FilamentIQBase):
                         if not status_only:
                             if self._may_stick_override(slot, resolved_spool_id, helper_spool_id, tag_uid, spool_index, current_tray_sig, stored_tray_sig):
                                 resolved_spool_id = helper_spool_id
+                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                                conflict += 1
+                                continue
                             if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                 self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                 unbound += 1
@@ -2985,6 +2995,9 @@ class AmsRfidReconcile(FilamentIQBase):
                             lotnr_to_all_spools.setdefault(tray_uuid, [])
                             if resolved_spool_id not in lotnr_to_all_spools[tray_uuid]:
                                 lotnr_to_all_spools[tray_uuid].append(resolved_spool_id)
+                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                                conflict += 1
+                                continue
                             if not self._rfid_bind_guard_ok(resolved_spool_id, tag_uid, spool_index, tray_uuid=tray_uuid):
                                 self._apply_rfid_bind_guard_fail(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode)
                                 unbound += 1
@@ -4432,6 +4445,28 @@ class AmsRfidReconcile(FilamentIQBase):
         if not slot_tag:
             return True
         return selected_uid == slot_tag
+
+    def _rfid_spool_in_other_slot(self, slot, t, tray_meta, tag_uid, spool_id, validation_mode):
+        """IN-2092: True when spool_id is bound to another slot whose tray still reads loaded. A Bambu spool has two tags
+        and one tray_uuid, so the same spool read in a second slot must not be bound there too: the slot becomes a
+        CONFLICT, nothing is written for it, and a conflict notice goes out. Caller must conflict += 1 and continue.
+        Tier 2 needs no call: _find_tier2_candidates already leaves such a spool out (TIER2_EXCLUDED)."""
+        if not self._is_spool_active_in_other_slot(spool_id, slot):
+            return False
+        status = STATUS_CONFLICT_SPOOL_IN_OTHER_SLOT
+        t["decision"], t["reason"], t["action"] = "CONFLICT", "SPOOL_IN_OTHER_SLOT", "conflict_spool_in_other_slot"
+        t["final_spool_id"], t["final_slot_status"] = 0, status
+        self._active_run["conflicts"].append(
+            {"slot": slot, "tag_uid": tag_uid, "reason": "SPOOL_IN_OTHER_SLOT", "payload": {"spool_id": spool_id}})
+        self._set_helper(f"input_text.ams_slot_{slot}_status", status)
+        self._log_slot_status_change(slot, status, tag_uid, spool_id, tray_meta)
+        self._write_presentation_state(slot, "", status)
+        self._notify_conflict(slot, tag_uid, tray_meta, [spool_id], "SPOOL_IN_OTHER_SLOT")
+        self._record_no_write(slot, "conflict_spool_in_other_slot", {"spool_id": spool_id})
+        self._active_run["validation_transcripts"].append(t)
+        if validation_mode:
+            self._log_validation_transcript(t)
+        return True
 
     def _apply_rfid_bind_guard_fail(self, slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
         """Set status UNBOUND_ACTION_REQUIRED, unbound_reason UNBOUND_SELECTED_UID_MISMATCH, write helpers, append transcript. Caller must unbound += 1 and continue."""
