@@ -1915,10 +1915,11 @@ class TestAmsRfidReconcile(unittest.TestCase):
         state_map = {}
         for slot in (slot_a, slot_b):
             ent = _tray_entity(slot)
-            state_map[ent] = {"attributes": attrs, "state": "valid"}
-            state_map[f"{ent}::all"] = {"attributes": attrs, "state": "valid"}
-            # IN-2092: only slot_a is bound; one spool bound to two loaded slots is now a conflict, not a bind
-            state_map[f"input_text.ams_slot_{slot}_spool_id"] = "4" if slot == slot_a else "0"
+            # IN-2092: slot_b's tray reads its own tray_uuid; two trays reading one tray_uuid is now a conflict
+            tray_attrs = attrs if slot == slot_a else dict(attrs, tray_uuid="TRAYUUID002")
+            state_map[ent] = {"attributes": tray_attrs, "state": "valid"}
+            state_map[f"{ent}::all"] = {"attributes": tray_attrs, "state": "valid"}
+            state_map[f"input_text.ams_slot_{slot}_spool_id"] = "4"
             state_map[f"input_text.ams_slot_{slot}_tray_signature"] = "TRAYUUID001"
         for s in range(1, 7):
             state_map.setdefault(f"input_text.ams_slot_{s}_spool_id", "0")

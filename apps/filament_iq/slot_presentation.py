@@ -94,8 +94,8 @@ SLOT_PRESENTATION_LABELS: dict[str, PresentationLabel] = {
     ),
     CONFLICT_LOCATION: PresentationLabel("Location conflict", "Tap to resolve"),
     CONFLICT_SPOOL_IN_OTHER_SLOT: PresentationLabel(
-        "Spool already in another slot",
-        "Empty or unbind the slot it was in before",
+        "Spool reads in two slots",
+        "Pull out or reload the slot it left",
     ),
     PRINTER_SWAP_CONFIRMING: PresentationLabel("Confirming after printer swap"),
     ERROR: PresentationLabel("Reconciler error", "Check AppDaemon logs"),

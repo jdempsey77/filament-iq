@@ -2778,7 +2778,7 @@ class AmsRfidReconcile(FilamentIQBase):
                         if expected_vs_resolved_mismatch and not color_mismatch:
                             # Auto-heal: expected_spool_id is stale, UID says resolved. Trust RFID.
                             # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
-                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                            if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, tray_uuid, resolved_spool_id, validation_mode):
                                 conflict += 1
                                 continue
                             if not status_only:
@@ -2828,7 +2828,7 @@ class AmsRfidReconcile(FilamentIQBase):
                             )
                     elif uid_matched and not mismatch_detected:
                         # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
-                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, tray_uuid, resolved_spool_id, validation_mode):
                             conflict += 1
                             continue
                         if not status_only:
@@ -2877,7 +2877,7 @@ class AmsRfidReconcile(FilamentIQBase):
                         t["decision"], t["reason"], t["action"] = "OK", "rfid_shelf_tiebreak_least_remaining", "rfid_shelf_tiebreak"
                         t["final_spool_id"], t["selected_spool_id"], t["final_location"] = resolved_spool_id, resolved_spool_id, self._canonical_location_by_slot[slot]
                         # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
-                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, tray_uuid, resolved_spool_id, validation_mode):
                             conflict += 1
                             continue
                         if not status_only:
@@ -2991,7 +2991,7 @@ class AmsRfidReconcile(FilamentIQBase):
                             level="INFO",
                         )
                         # IN-2092: before status_only, so a safety poll holds the conflict too, and before any write
-                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, resolved_spool_id, validation_mode):
+                        if self._rfid_spool_in_other_slot(slot, t, tray_meta, tag_uid, tray_uuid, resolved_spool_id, validation_mode):
                             conflict += 1
                             continue
                         if not status_only:
@@ -4450,23 +4450,42 @@ class AmsRfidReconcile(FilamentIQBase):
             return True
         return selected_uid == slot_tag
 
-    def _rfid_spool_in_other_slot(self, slot, t, tray_meta, tag_uid, spool_id, validation_mode):
-        """IN-2092: True when spool_id is bound to another slot whose tray still reads loaded. A Bambu spool has two tags
-        and one tray_uuid, so the same spool read in a second slot must not be bound there too: the slot becomes a
-        CONFLICT, nothing is written for it, and a conflict notice goes out. Caller must conflict += 1 and continue.
-        Tier 2 needs no call: _find_tier2_candidates already leaves such a spool out (TIER2_EXCLUDED)."""
-        if not self._is_spool_active_in_other_slot(spool_id, slot):
+    def _slot_reading_same_tray(self, slot, tray_uuid):
+        """IN-2092: another slot whose tray, loaded, reads this tray_uuid now (one physical spool), else 0. The printer's
+        own data decides, not the helpers: a helper left stale by a swap during a print is no conflict."""
+        if not tray_uuid:
+            return 0
+        for other in self._physical_ams_slots:
+            ent = self._tray_entity_by_slot.get(other)
+            if other == slot or not ent:
+                continue
+            ot = self.get_state(ent, attribute="all") or {}
+            ot_state = str(ot.get("state", "") if isinstance(ot, dict) else ot or "").strip().lower()
+            ot_attrs = ot.get("attributes", {}) if isinstance(ot, dict) else {}
+            if tray_is_empty(ot_state, ot_attrs):
+                continue
+            if str(ot_attrs.get("tray_uuid") or "").strip().replace(" ", "").replace("-", "").upper() == tray_uuid:
+                return other
+        return 0
+
+    def _rfid_spool_in_other_slot(self, slot, t, tray_meta, tag_uid, tray_uuid, spool_id, validation_mode):
+        """IN-2092: True when another loaded slot's tray reads the same tray_uuid. A Bambu spool has two tags and one
+        tray_uuid, so the printer then reports one spool in two slots (one of them stale): neither may be bound to it.
+        The slot becomes a CONFLICT, nothing is written for it, and a conflict notice goes out. Caller must
+        conflict += 1 and continue. Tier 2 needs no call: _find_tier2_candidates already leaves such a spool out."""
+        other = 0 if t.get("empty") else self._slot_reading_same_tray(slot, tray_uuid)   # an emptied slot holds nothing
+        if not other:
             return False
         status = STATUS_CONFLICT_SPOOL_IN_OTHER_SLOT
         t["decision"], t["reason"], t["action"] = "CONFLICT", "SPOOL_IN_OTHER_SLOT", "conflict_spool_in_other_slot"
         t["final_spool_id"], t["final_slot_status"] = 0, status
-        self._active_run["conflicts"].append(
-            {"slot": slot, "tag_uid": tag_uid, "reason": "SPOOL_IN_OTHER_SLOT", "payload": {"spool_id": spool_id}})
+        self._active_run["conflicts"].append({"slot": slot, "tag_uid": tag_uid, "reason": "SPOOL_IN_OTHER_SLOT",
+                                              "payload": {"spool_id": spool_id, "other_slot": other}})
         self._set_helper(f"input_text.ams_slot_{slot}_status", status)
         self._log_slot_status_change(slot, status, tag_uid, spool_id, tray_meta)
         self._write_presentation_state(slot, "", status)
-        self._notify_conflict(slot, tag_uid, tray_meta, [spool_id], "SPOOL_IN_OTHER_SLOT")
-        self._record_no_write(slot, "conflict_spool_in_other_slot", {"spool_id": spool_id})
+        self._notify_conflict(slot, tag_uid, tray_meta, [spool_id], f"SPOOL_IN_OTHER_SLOT (slot {other} reads it too)")
+        self._record_no_write(slot, "conflict_spool_in_other_slot", {"spool_id": spool_id, "other_slot": other})
         self._active_run["validation_transcripts"].append(t)
         if validation_mode:
             self._log_validation_transcript(t)

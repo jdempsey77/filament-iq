@@ -2,8 +2,9 @@
 
 A Bambu spool has two RFID tags (one per side) and one tray_uuid. When the spool is read in a new slot while the
 old slot's tray still reports it loaded (never emptied), the RFID path bound the new slot too, and both slots showed
-OK on the same spool with conflict=0. The non-RFID paths already refuse a spool active in another slot; the RFID
-paths now do the same: the new slot is a CONFLICT, nothing is written for it, and a conflict notice goes out.
+OK on the same spool with conflict=0. Now, when another loaded tray reads the same tray_uuid, the printer reports one
+spool in two slots: the slot is a CONFLICT, nothing is written for it, and a conflict notice goes out. The trays
+decide, not the helpers: a helper left stale by a swap is no conflict.
 All tags, tray_uuids and ids below are invented.
 """
 import pytest
@@ -73,9 +74,6 @@ def _conflict_in_slot_3(r):
     # shelf tiebreak: two spools share the lot and the one in slot 2 wins
     ({2: _tray(TAG_A), 3: _tray(TAG_B)}, {2: 501},
      [_spool501(remaining_weight=180), _spool(504, location="Shelf", lot_nr=UUID, remaining_weight=500)]),
-    # signature fallback: spool 501 enrolled by the tray's type|filament|colour signature
-    ({2: _tray(TAG_A, OTHER_UUID), 3: _tray(TAG_B, NEW_UUID)}, {2: 501},
-     [_spool(501, location="AMS1_Slot2", lot_nr="pla|bambu|ff0000")]),
 ])
 @pytest.mark.parametrize("status_only", [False, True])   # True: the 10-minute safety poll holds it too
 def test_every_rfid_bind_path_refuses_a_spool_loaded_in_another_slot(monkeypatch, trays, helpers, spools,
@@ -86,7 +84,7 @@ def test_every_rfid_bind_path_refuses_a_spool_loaded_in_another_slot(monkeypatch
     assert _conflict_in_slot_3(r)
     shown = [w.get("value") for w in r._helper_writes if w.get("entity_id") == "input_text.ams_slot_3_presentation_state"]
     assert shown[:1] == ["CONFLICT_SPOOL_IN_OTHER_SLOT"]   # (the fake keeps no writes, so its end sweep re-reads "")
-    assert told and told[-1][0] == 3 and told[-1][3] == [501] and told[-1][4] == "SPOOL_IN_OTHER_SLOT"
+    assert told and told[-1][0] == 3 and told[-1][3] == [501] and told[-1][4] == "SPOOL_IN_OTHER_SLOT (slot 2 reads it too)"
     assert not [p for p in sm.patches if p["path"].endswith("/501")]    # no location, lot_nr or any other write
 
 
@@ -118,3 +116,35 @@ def test_two_slots_already_bound_to_one_spool_both_report_the_conflict_and_nothi
         assert _last(r, f"input_text.ams_slot_{slot}_status") == "CONFLICT: SPOOL_IN_OTHER_SLOT"
         assert _last(r, f"input_text.ams_slot_{slot}_spool_id") in (None, "501")      # neither binding is rewritten
     assert not [p for p in sm.patches if p["path"].endswith("/501")]
+
+
+def test_spools_swapped_with_stale_helpers_bind_where_the_trays_say_no_conflict():
+    # slot 2's helper still says 501, but its tray now reads spool 503; slot 3 reads 501 (a swap during a print)
+    other = _spool(503, rfid_tag_uid=TAG_C, location="AMS1_Slot3", lot_nr=OTHER_UUID)
+    r, _ = _run({2: _tray(TAG_C, OTHER_UUID), 3: _tray(TAG_B)}, {2: 501, 3: 503}, [_spool501(), other])
+    assert _last(r, "input_text.ams_slot_2_spool_id") == "503" and _last(r, "input_text.ams_slot_3_spool_id") == "501"
+    assert r._last_summary["conflict"] == 0
+
+
+def test_unbinding_the_stale_slot_does_not_rebind_it_while_both_trays_read_the_spool():
+    # both helpers cleared by hand, the printer still reads the spool in both: neither slot takes it
+    r, sm = _run({2: _tray(TAG_A), 3: _tray(TAG_B)}, {}, [_spool501()])
+    for slot in (2, 3):
+        assert _last(r, f"input_text.ams_slot_{slot}_status") == "CONFLICT: SPOOL_IN_OTHER_SLOT"
+        assert _last(r, f"input_text.ams_slot_{slot}_spool_id") in (None, "0")
+    assert not [p for p in sm.patches if p["path"].endswith("/501")]
+
+
+def test_signature_fallback_refuses_when_the_stale_slot_is_the_higher_one():
+    # the spool moved 3 -> 2 (slot 3 still reads it), and it is enrolled only by its type|filament|colour signature
+    spool = _spool(501, location="AMS1_Slot3", lot_nr="pla|bambu|ff0000")
+    r, sm = _run({2: _tray(TAG_A, NEW_UUID), 3: _tray(TAG_B, NEW_UUID)}, {3: 501}, [spool])
+    assert _last(r, "input_text.ams_slot_2_status") == "CONFLICT: SPOOL_IN_OTHER_SLOT"
+    assert _last(r, "input_text.ams_slot_2_spool_id") in (None, "0")
+    assert not [p for p in sm.patches if p["path"].endswith("/501")]       # no lot_nr enrolment either
+
+
+def test_an_empty_tray_still_carrying_the_old_tray_uuid_is_no_conflict():
+    emptied = {"state": "empty", "attributes": dict(_tray(TAG_A)["attributes"], type="Empty")}   # stale attributes
+    r, _ = _run({2: emptied, 3: _tray(TAG_B)}, {2: 501}, [_spool501()])
+    assert _last(r, "input_text.ams_slot_3_spool_id") == "501" and r._last_summary["conflict"] == 0

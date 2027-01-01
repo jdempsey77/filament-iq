@@ -252,7 +252,7 @@ def test_dispatch_duplicate_uid_status():
 
 def test_dispatch_spool_in_other_slot():   # IN-2092
     assert sp.classify_slot_presentation("", "CONFLICT: SPOOL_IN_OTHER_SLOT") == sp.CONFLICT_SPOOL_IN_OTHER_SLOT
-    assert sp.SLOT_PRESENTATION_LABELS[sp.CONFLICT_SPOOL_IN_OTHER_SLOT].primary == "Spool already in another slot"
+    assert sp.SLOT_PRESENTATION_LABELS[sp.CONFLICT_SPOOL_IN_OTHER_SLOT].primary == "Spool reads in two slots"
 
 
 def test_dispatch_conflict_location():
