@@ -110,6 +110,7 @@ UNBOUND_TAG_UID_AMBIGUOUS = "UNBOUND_TAG_UID_AMBIGUOUS"
 UNBOUND_TRAY_UNAVAILABLE = "UNBOUND_TRAY_UNAVAILABLE"
 UNBOUND_ERROR = "UNBOUND_ERROR"
 UNBOUND_SELECTED_UID_MISMATCH = "UNBOUND_SELECTED_UID_MISMATCH"
+UNBOUND_SECOND_SPOOL_SAME_TRAY_UUID = "UNBOUND_SECOND_SPOOL_SAME_TRAY_UUID"   # IN-2092: new tag, tray_uuid of a spool loaded elsewhere
 UNBOUND_HELPER_SPOOL_NOT_FOUND = "UNBOUND_HELPER_SPOOL_NOT_FOUND"
 UNBOUND_SPOOLMAN_LOOKUP_FAILED = "UNBOUND_SPOOLMAN_LOOKUP_FAILED"
 UNBOUND_HELPER_RFID_MISMATCH = "UNBOUND_HELPER_RFID_MISMATCH"
@@ -2737,6 +2738,17 @@ class AmsRfidReconcile(FilamentIQBase):
                             sid for sid in all_owner_ids
                             if str(spool_index.get(sid, {}).get("location", "")).strip().lower() != LOCATION_EMPTY.lower()
                         ]
+                        # IN-2092: two real spools can share a tray_uuid (same batch); the tag tells them apart. A spool
+                        # whose own tag is loaded in another slot right now is not this one.
+                        held = {sid: o for sid in mapped_ids if sid != helper_spool_id
+                                for o in [self._spool_tag_in_other_slot(sid, slot, tray_uuid, slot_tag)] if o}
+                        if held:
+                            mapped_ids = [sid for sid in mapped_ids if sid not in held]
+                            if not mapped_ids:
+                                self._apply_second_spool_unbound(slot, t, tray_meta, tag_uid, tray_uuid, held,
+                                                                 status_only, validation_mode)
+                                unbound += 1
+                                continue
                     else:
                         mapped_ids = []
                 else:
@@ -3321,6 +3333,54 @@ class AmsRfidReconcile(FilamentIQBase):
                 )
                 return True
         return False
+
+    def _spool_tag_in_other_slot(self, spool_id, current_slot, tray_uuid, slot_tag):
+        """IN-2092: the other slot holding spool_id with its own tag, else 0. That slot's helper is spool_id and its
+        loaded tray reads the same tray_uuid under a different tag: so current_slot holds a second spool. The same tag
+        in both slots is one chip read twice (stale data), not a second spool, and is left alone."""
+        if spool_id <= 0 or not tray_uuid or not slot_tag:
+            return 0
+        for other_slot in self._physical_ams_slots:
+            ot_entity = self._tray_entity_by_slot.get(other_slot)
+            if other_slot == current_slot or not ot_entity:
+                continue
+            ot_tray = self.get_state(ot_entity, attribute="all") or {}
+            ot_state = str(ot_tray.get("state", "") if isinstance(ot_tray, dict) else ot_tray or "").strip().lower()
+            ot_attrs = ot_tray.get("attributes", {}) if isinstance(ot_tray, dict) else {}
+            if tray_is_empty(ot_state, ot_attrs):
+                continue
+            if self._safe_int(self._get_helper_state(f"input_text.ams_slot_{other_slot}_spool_id"), 0) != spool_id:
+                continue
+            ot_uuid = str(ot_attrs.get("tray_uuid") or "").strip().replace(" ", "").replace("-", "").upper()
+            ot_tag = _normalize_rfid_tag_uid(self._canonicalize_tag_uid(ot_attrs.get("tag_uid")))
+            if ot_uuid == tray_uuid and ot_tag and ot_tag != slot_tag:
+                return other_slot
+        return 0
+
+    def _apply_second_spool_unbound(self, slot, t, tray_meta, tag_uid, tray_uuid, held, status_only, validation_mode):
+        """IN-2092: the slot holds a new spool that shares the tray_uuid of spools loaded in other slots (held:
+        spool_id -> slot). Nothing is bound or written to Spoolman; the slot is left for enroll. Caller must
+        unbound += 1 and continue."""
+        status = STATUS_NEEDS_MANUAL_BIND
+        reason = UNBOUND_SECOND_SPOOL_SAME_TRAY_UUID
+        detail = ",".join(f"spool {sid} in slot {o}" for sid, o in sorted(held.items()))
+        if self._get_helper_state(f"input_text.ams_slot_{slot}_unbound_reason") != reason:
+            self.log(f"RFID_SECOND_SPOOL_SAME_TRAY_UUID slot={slot} tag_uid={tag_uid} tray_uuid={tray_uuid} "
+                     f"same_tray_as={detail}: new spool, enroll it", level="WARNING")
+        t["decision"], t["reason"], t["action"] = "UNBOUND", "second_spool_same_tray_uuid", "needs_enroll"
+        t["unbound_reason"], t["unbound_detail"] = reason, detail
+        t["final_spool_id"], t["final_slot_status"] = 0, status
+        if not status_only:
+            self._set_helper(f"input_text.ams_slot_{slot}_spool_id", "0")
+            self._set_helper(f"input_text.ams_slot_{slot}_expected_spool_id", "0")
+        self._set_helper(f"input_text.ams_slot_{slot}_status", status)
+        self._log_slot_status_change(slot, status, tag_uid, 0, tray_meta)
+        self._set_helper(f"input_text.ams_slot_{slot}_unbound_reason", reason)
+        self._write_presentation_state(slot, reason, status)
+        self._record_no_write(slot, "second_spool_same_tray_uuid", {"same_tray_as": dict(held)})
+        self._active_run["validation_transcripts"].append(t)
+        if validation_mode:
+            self._log_validation_transcript(t)
 
     def _clear_previous_occupant_guarded(self, slot, new_spool_id, spool_index):
         """Move previous slot occupant to Shelf or Empty, with guards.

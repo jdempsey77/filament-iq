@@ -1,0 +1,2 @@
+### Fixed
+- **A new spool that shares a loaded spool's tray_uuid is no longer bound to it (IN-2092).** Two real spools can share a tray_uuid (the same batch). When another slot holds the spool and reads that tray_uuid under a different tag, this slot is now left unbound as a new RFID spool to enroll, and nothing is written to the loaded spool. Among several spools of one batch, the one loaded elsewhere is passed over. The same tag in two slots (one chip read twice) is left as before. Tests in `tests/test_rfid_second_spool_same_tray_uuid.py`.
