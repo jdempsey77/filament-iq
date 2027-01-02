@@ -24,3 +24,36 @@ def test_a_close_colour_match_goes_to_the_live_tray_too():
 def test_with_no_run_out_the_lower_slot_still_wins_a_tie():
     matches, _ = match_filaments_to_slots(FIL, {3: _slot(20), 4: _slot(21)}, trays_used={3, 4})
     assert [m["slot"] for m in matches] == [3]
+
+
+# IN-2096: the tray that ran out matches the 3MF exactly, the live twin only closely. Liveness still wins (IN-1535).
+def test_a_live_close_tray_beats_an_exact_colour_on_the_tray_that_ran_out():
+    slots = {3: _slot(20, "000000", empty=True), 4: _slot(21, "0A0A0A")}
+    matches, _ = match_filaments_to_slots(FIL, slots, trays_used={3, 4})
+    assert [(m["slot"], m["method"].split("(")[0]) for m in matches] == [(4, "close_color_material")]
+
+
+def test_the_tray_that_ran_out_still_matches_exactly_when_no_live_tray_is_close():
+    slots = {3: _slot(20, "000000", empty=True), 4: _slot(21, "FFFFFF")}
+    matches, _ = match_filaments_to_slots(FIL, slots, trays_used={3, 4})
+    assert [(m["slot"], m["method"]) for m in matches] == [(3, "exact_color_material")]
+
+
+def test_a_live_close_tray_of_another_material_doesnt_count():
+    slots = {3: _slot(20, "000000", empty=True), 4: dict(_slot(21, "0A0A0A"), material="PETG")}
+    matches, _ = match_filaments_to_slots(FIL, slots, trays_used={3, 4})
+    assert [(m["slot"], m["method"]) for m in matches] == [(3, "exact_color_material")]
+
+
+def test_a_live_close_tray_already_taken_by_another_filament_doesnt_count():
+    fils = [{"index": 0, "used_g": 40.0, "color_hex": "0A0A0A", "material": "PLA"}, FIL[0] | {"index": 1}]
+    slots = {3: _slot(20, "000000", empty=True), 4: _slot(21, "0A0A0A")}
+    matches, _ = match_filaments_to_slots(fils, slots, trays_used={3, 4})
+    assert [(m["filament_index"], m["slot"], m["method"]) for m in matches] == [
+        (0, 4, "exact_color_material"), (1, 3, "exact_color_material")]
+
+
+def test_a_live_exact_tray_still_beats_a_live_close_one():
+    slots = {3: _slot(20, "0A0A0A"), 4: _slot(21, "000000")}
+    matches, _ = match_filaments_to_slots(FIL, slots, trays_used={3, 4})
+    assert [(m["slot"], m["method"]) for m in matches] == [(4, "exact_color_material")]

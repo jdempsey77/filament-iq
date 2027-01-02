@@ -660,7 +660,7 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
         unmatched: list of filament dicts that couldn't be matched
 
     Matching strategy:
-    1. Exact color + material match
+    1. Exact color + material match; an Empty tray only when no live tray is within the close tier (IN-2096)
     2. Close color (distance < 30) + material match; live trays first (nearest colour among them), an Empty
        tray only when no live tray is within the close tier
     2.5. Exact lot_nr_color + material match (fallback when tray/Spoolman color differs)
@@ -719,10 +719,19 @@ def match_filaments_to_slots(filaments, slot_data, trays_used=None):
         best_distance = 999.0
         best_rank = None
 
+        # IN-2096: liveness outranks colour here too (IN-1535). Live trays come first, so reaching an Empty exact match
+        # means no live tray is exact; if one is close, the close tier takes it (the run-out split charges the Empty).
+        live_close = any(
+            s not in used_slots and not d.get("empty") and _materials_match(d["material"], fil_material)
+            and color_distance(fil_color, d["color_hex"]) < 30
+            for s, d in candidates
+        )
         for slot, data in candidates:
             if slot in used_slots:
                 continue
             if _materials_match(data["material"], fil_material) and data["color_hex"] == fil_color:
+                if data.get("empty") and live_close:
+                    break
                 best_slot = slot
                 best_method = "exact_color_material"
                 best_distance = 0.0
