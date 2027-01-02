@@ -57,3 +57,27 @@ def test_a_live_exact_tray_still_beats_a_live_close_one():
     slots = {3: _slot(20, "0A0A0A"), 4: _slot(21, "000000")}
     matches, _ = match_filaments_to_slots(FIL, slots, trays_used={3, 4})
     assert [(m["slot"], m["method"]) for m in matches] == [(4, "exact_color_material")]
+
+
+def test_a_live_tray_that_is_another_filament_s_exact_match_doesnt_count_either_order():
+    a = {"index": 0, "used_g": 60.0, "color_hex": "000000", "material": "PLA"}
+    b = {"index": 1, "used_g": 40.0, "color_hex": "0A0A0A", "material": "PLA"}
+    slots = {3: _slot(20, "000000", empty=True), 4: _slot(21, "0A0A0A")}
+    for fils in ([a, b], [b, a]):
+        matches, _ = match_filaments_to_slots(fils, slots, trays_used={3, 4})
+        assert sorted((m["filament_index"], m["slot"], m["method"]) for m in matches) == [
+            (0, 3, "exact_color_material"), (1, 4, "exact_color_material")]
+
+
+def test_with_trays_used_unknown_the_tray_that_ran_out_keeps_its_exact_match():
+    """After a restart trays_used is None: a live close tray may be one the print never used, so it can't take over."""
+    slots = {3: _slot(20, "000000", empty=True), 4: _slot(21, "0A0A0A")}
+    matches, _ = match_filaments_to_slots(FIL, slots, trays_used=None)
+    assert [(m["slot"], m["method"]) for m in matches] == [(3, "exact_color_material")]
+
+
+def test_a_filament_the_print_didnt_use_doesnt_hold_a_live_tray_back():
+    fils = [FIL[0], {"index": 1, "used_g": 0.0, "color_hex": "0A0A0A", "material": "PLA"}]
+    slots = {3: _slot(20, "000000", empty=True), 4: _slot(21, "0A0A0A")}
+    matches, _ = match_filaments_to_slots(fils, slots, trays_used={3, 4})
+    assert [(m["filament_index"], m["slot"]) for m in matches] == [(0, 4)]
