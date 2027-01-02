@@ -1,0 +1,75 @@
+{
+ "id": "07e_runout_empty_tray_exact_colour",
+ "title": "Black spool runs out; its Spoolman colour equals the 3MF exactly, the live twin's is only close",
+ "notes": "As 07d, but the ran-out spool (slot 3) is exactly the 3MF's 000000 and the live twin (slot 4) only close (0A0A0A). The exact-colour tier runs before liveness, so the Empty tray is matched and charged the whole print with no run-out split (IN-2096).",
+ "slots": [
+  {
+   "slot": 3,
+   "spool_id": 20,
+   "rfid": false,
+   "material": "PLA",
+   "color": "000000",
+   "filament_id": "GFL96",
+   "filament_db_id": 108,
+   "spoolman_remaining_g": 25
+  },
+  {
+   "slot": 4,
+   "spool_id": 21,
+   "rfid": false,
+   "material": "PLA",
+   "color": "0A0A0A",
+   "filament_id": "GFL96",
+   "filament_db_id": 108,
+   "spoolman_remaining_g": 1000
+  }
+ ],
+ "timeline": [
+  {
+   "t": 0,
+   "event": "print_start",
+   "task": "fake_runout_empty_exact",
+   "active_slot": 3,
+   "threemf": [
+    {
+     "used_g": 100.0,
+     "used_m": 33.33,
+     "color": "000000",
+     "material": "PLA",
+     "filament_id": "GFL96"
+    }
+   ]
+  },
+  {
+   "t": 900,
+   "event": "runout",
+   "slot": 3,
+   "to": 4
+  },
+  {
+   "t": 3600,
+   "event": "end",
+   "status": "finish"
+  }
+ ],
+ "expect": {
+  "charged": {
+   "20": 25.0,
+   "21": 75.0
+  },
+  "remaining_g": {
+   "20": 0.0,
+   "21": 925.0
+  },
+  "emptied": [
+   20
+  ],
+  "not_emptied": [
+   21
+  ],
+  "alerts": [
+   "spool depleted"
+  ],
+  "tolerance_g": 2.0
+ }
+}
